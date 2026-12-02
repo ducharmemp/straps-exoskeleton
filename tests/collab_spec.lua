@@ -12,6 +12,10 @@ local function drain()
 end
 
 local reg, tmp, original_stdpath, initial_buffers, original_notify, errors, levels, original_ui
+local original_loop, original_state
+local function run_started(b)
+  vim.api.nvim_exec_autocmds('User', { pattern = 'StrapsRunStart', data = { bufnr = b } })
+end
 local function registry()
   local r = { entries = {}, scope = nil, notices = {} }
   function r.define_default(spec)
@@ -24,8 +28,9 @@ local function registry()
   function r.active_scope() return r.scope end
   function r.set_active_scope(s) local old = r.scope; r.scope = s; return old end
   function r.call(name, ...) return assert(r.entries[name], name).fn(...) end
-  r.entries['fn.session_notify'] = { fn = function(target, text)
-    r.notices[#r.notices + 1] = { target = target, text = text, scope = r.scope }
+  r.entries['fn.session_notify'] = { fn = function(target, text, opts)
+    r.notices[#r.notices + 1] = { target = target, text = text, scope = r.scope, opts = opts }
+    return package.loaded['straps.loop'].running(target) and 'steer' or 'append'
   end }
   return r
 end
@@ -59,6 +64,9 @@ before_each(function()
   errors, levels = {}, {}
   vim.notify = function(text, level) errors[#errors + 1] = text; levels[#errors] = level end
   original_ui = package.loaded['straps.ui']
+  original_loop, original_state = package.loaded['straps.loop'], package.loaded['straps.state']
+  package.loaded['straps.loop'] = { running = function() return true end }
+  package.loaded['straps.state'] = { last_user_text = function() return '' end }
   initial_buffers = {}
   for _, b in ipairs(vim.api.nvim_list_bufs()) do initial_buffers[b] = true end
   reg = registry()
@@ -74,6 +82,7 @@ after_each(function()
   vim.fn.stdpath = original_stdpath
   vim.notify = original_notify
   package.loaded['straps.ui'] = original_ui
+  package.loaded['straps.loop'], package.loaded['straps.state'] = original_loop, original_state
   vim.fn.delete(tmp, 'rf')
 end)
 
@@ -406,34 +415,69 @@ describe('collaboration behavior', function()
     check(to_other >= 1)
   end)
 
-  it('starts a run in an idle subscribed session on save and leaves running sessions to steering', function()
-    local started, running = {}, false
-    package.loaded['straps.loop'] = {
-      running = function() return running end,
-      start = function(b) started[#started + 1] = b end,
-    }
+  it('queues the idle diff before starting and sends running and paused diffs through session_notify', function()
     local ctx = target()
     local _, buf = opened('wake', ctx)
-    reg.entries['fn.session_notify'].fn = function() return 'append' end
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'wake 1' })
-    save(buf)
-    drain()
-    drain()
-    check(#started == 1 and started[1] == ctx.bufnr)
+    local starts, running = {}, false
+    package.loaded['straps.loop'] = {
+      steering_entry = function(e) return e.text, e.source end,
+      running = function() return running end,
+      start = function(b, opts)
+        starts[#starts + 1] = { b = b, opts = opts, queue = vim.b[b].straps_steering }
+        vim.b[b].straps_steering = nil
+        run_started(b)
+      end,
+    }
+    local function change(text)
+      vim.api.nvim_buf_set_lines(buf, 0, 0, false, { text })
+      save(buf)
+      drain()
+      drain()
+    end
+    change('idle save')
+    check(#starts == 1 and starts[1].b == ctx.bufnr and starts[1].opts.source == 'harness')
+    local queue = starts[1].queue
+    check(#queue == 1 and queue[1].source == 'harness' and queue[1].text:find('+idle save', 1, true) ~= nil)
+    check(#reg.notices == 0)
     running = true
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'wake 2' })
-    save(buf)
-    drain()
-    drain()
-    check(#started == 1)
+    change('running save')
     running = false
-    reg.entries['fn.session_notify'].fn = function() return 'steer' end
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'wake 3' })
+    vim.b[ctx.bufnr].straps_watch_paused = true
+    change('paused save')
+    vim.b[ctx.bufnr].straps_watch_paused = nil
+    package.loaded['straps.state'].draft_text = function(b) return b == ctx.bufnr and 'unsent draft' or '' end
+    change('draft save')
+    check(#starts == 1 and #reg.notices == 3)
+    for i, text in ipairs({ '+running save', '+paused save', '+draft save' }) do
+      local n = reg.notices[i]
+      check(n.target == ctx.bufnr and n.scope == ctx.bufnr and n.text:find(text, 1, true) ~= nil)
+      check(n.opts.quiet == true and n.opts.source == 'harness')
+    end
+  end)
+
+  it('restores queued steering and delivers the rejected diff once without a wake toast', function()
+    local ctx, other = target(), target()
+    local _, buf = opened('rejected', ctx)
+    local previous = { { text = 'pending steering', source = 'user' } }
+    vim.b[ctx.bufnr].straps_steering = previous
+    local attempted
+    package.loaded['straps.loop'] = {
+      steering_entry = function(e) return e.text, e.source end,
+      running = function() return false end,
+      start = function(b)
+        attempted = vim.b[b].straps_steering
+        run_started(other.bufnr)
+      end,
+    }
+    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'rejected save' })
     save(buf)
     drain()
     drain()
-    check(#started == 1)
-    package.loaded['straps.loop'] = nil
+    check(attempted ~= nil and #attempted == 2 and vim.deep_equal(attempted[1], previous[1]))
+    check(vim.deep_equal(vim.b[ctx.bufnr].straps_steering, previous))
+    check(#reg.notices == 1 and reg.notices[1].target == ctx.bufnr and reg.notices[1].text == attempted[2].text)
+    check(attempted[2].text:find('+rejected save', 1, true) ~= nil)
+    check(not vim.tbl_contains(levels, vim.log.levels.INFO))
   end)
 
   it('registers command with explicit context, opens a split, rejects other buffers', function()
@@ -826,17 +870,18 @@ describe('collaboration behavior', function()
 
     it('reports woken idle sessions in one INFO notification', function()
       local started = {}
-      package.loaded['straps.loop'] = { running = function() return false end, start = function(b) started[#started + 1] = b end }
+      package.loaded['straps.loop'] = {
+        running = function() return false end,
+        start = function(b) started[#started + 1] = b; run_started(b) end,
+      }
       local a, b = target(), target()
       local _, buf = opened('woken', a)
       call('subscribe', { bufnr = buf }, b)
-      reg.entries['fn.session_notify'].fn = function() return 'append' end
       local before = #errors
       vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'wake both' })
       save(buf)
       drain()
       drain()
-      package.loaded['straps.loop'] = nil
       check(#started == 2)
       check(#errors == before + 1 and levels[#errors] == vim.log.levels.INFO)
       check(errors[#errors]:find('straps_collab: ', 1, true) == 1)

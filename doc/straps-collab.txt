@@ -111,7 +111,7 @@ NOTIFICATIONS                                          *straps-collab-hooks*
 
 Buffer-local BufWritePost handlers capture the buffer lines at save time and
 call hook.collab_on_write under each subscriber's registry scope with
-{buf, file, match, diff}, then fn.session_notify. diff is a unified diff
+{buf, file, match, diff}. diff is a unified diff
 (vim.text.diff, or vim.diff on 0.11) of the saved lines against that
 session's baseline. The baseline is the buffer at subscribe time, then moves
 to the lines in each delivered notice, each collab_read, collab_open or
@@ -132,11 +132,12 @@ the baseline and drops a save captured but not yet delivered. Writes with
 noautocmd (including straps file tools) emit no BufWritePost notice.
 
 Unloading or wiping either buffer removes the subscription. Subscribe again
-after reopening, with :StrapsCollabOpen, collab_open or collab_subscribe. An
-idle subscriber receives the notice and a new run starts in that session;
-running agents receive steering. One INFO notification per save names the
-session buffers whose runs it started. Saves do not grant execution
-permission: tool calls in the started run pass through the normal gate.
+after reopening, with :StrapsCollabOpen, collab_open or collab_subscribe.
+A save queues the diff before starting an idle subscriber. If the user stopped
+the session or has an unsent draft, the session receives the notice without a
+new run. Running agents receive steering. One INFO notification lists the
+sessions that started. Older straps versions record a cancelled run but do not
+record a stop issued while idle. Unsubscribe to suppress those wakes. Tool calls still pass through the normal permission gate.
 
 Notifications cover saves in this Neovim process only. Unsaved-edit and
 cross-process notification support remain deferred.
