@@ -30,20 +30,32 @@ local function window_showing(buf)
   end
 end
 
-vim.api.nvim_create_user_command('StrapsCollab', function(opts)
+local function create(input)
   local target = session_buffer()
   if not target then return end
   local ok, err = pcall(function()
     require('straps_collab').register()
     local result = in_scope(target, require('straps_collab.collab').start,
-      { name = opts.args ~= '' and opts.args or nil }, { bufnr = target })
+      input, { bufnr = target })
     assert(vim.api.nvim_buf_is_valid(result.bufnr), 'start did not return a valid buffer')
     vim.cmd('vsplit')
     vim.api.nvim_win_set_buf(0, result.bufnr)
   end)
   if not ok then report(err) end
+end
+
+vim.api.nvim_create_user_command('StrapsCollab', function(opts)
+  create({ name = opts.args ~= '' and opts.args or nil })
 end, { nargs = '?', desc = 'Create a straps collaboration notebook and subscribe this session' })
 
+vim.api.nvim_create_user_command('StrapsGoal', function(opts)
+  create({ name = 'goal', outcome = opts.args })
+end, { nargs = '*', desc = 'Create a shared specification for a one-line outcome' })
+
+vim.api.nvim_create_user_command('StrapsGoalStatus', function()
+  local ok, result = pcall(require('straps_collab.collab').goal_status, { bufnr = vim.api.nvim_get_current_buf() })
+  if ok then vim.notify(result, vim.log.levels.INFO) else report(result) end
+end, { desc = 'Compare evidence stamps with the current notebook specification' })
 local function open(target, name)
   require('straps_collab').register()
   local result = in_scope(target, require('straps_collab.collab').resume, { name = name }, { bufnr = target })

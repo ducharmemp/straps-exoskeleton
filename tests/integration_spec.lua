@@ -135,4 +135,37 @@ describe('actual straps registry and notification integration', function()
     check(once(text(ctx.bufnr), '+stopped case edit'))
     check(vim.b[ctx.bufnr].straps_watch_paused == true or vim.b[ctx.bufnr].straps_run_reason == 'cancelled')
   end)
+
+  it('GoalCheck gates the tool and observes a real command with compatible Straps', function()
+    local ok, pipeline = pcall(require, 'straps.pipeline')
+    local buf = notebook('goal')
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '#+TITLE: Test', '* Scope and exclusions', '* Requirements',
+      '- R1: Report exit', '* Checks', '- R1: Compare status', '* Evidence references' })
+    local args = { bufnr = buf, id = 'R1', command = "exec sh -c 'printf observed; printf diagnostic >&2; exit 7'" }
+    if os.getenv('COLLAB_REQUIRE_OBSERVE') == '1' then check(ok and type(pipeline.observe_command) == 'function') end
+    if not ok or not pipeline.observe_command then
+      local ran, err = pcall(tool, 'goal_check', args)
+      check(not ran and tostring(err):find('update Straps', 1, true) ~= nil)
+      return
+    end
+    local allowed, reason = registry.gate_tool('collab_goal_check', args, ctx, { confirm = function() return false, 'denied' end })
+    check(allowed == false and reason == 'user denied: denied')
+    ctx.await = function(start)
+      local done, result = false, nil
+      start(function(value) result, done = value, true end)
+      vim.wait(10000, function() return done end, 5)
+      return result
+    end
+    registry.define({ name = 'hook.confirm', kind = 'hook', source = [[return function(name, input)
+      return name == 'bash' and input.command == "exec sh -c 'printf observed; printf diagnostic >&2; exit 7'"
+    end]] }, { scope = ctx.bufnr })
+    local previous = registry.set_active_scope(ctx.bufnr)
+    local ran, json = pcall(tool, 'goal_check', args)
+    registry.set_active_scope(previous)
+    if not ran then error(json) end
+    local packet = vim.json.decode(json)
+    check(packet.revision == vim.json.decode(tool('goal_review', args)).revision)
+    check(packet.observation.exit == 7 and packet.observation.stdout == 'observed')
+    check(packet.observation.stderr == 'diagnostic' and packet.observation.command == args.command)
+  end)
 end)

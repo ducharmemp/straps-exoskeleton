@@ -1,89 +1,106 @@
 # straps-exoskeleton
 
-straps-exoskeleton gives straps.nvim users and agents a shared org document for questions, code changes, constraints, and evidence. Both participants can edit the specification and the code; the template imposes no schema.
+Open shared Org-format notebooks that you and the agent both edit, for questions, code changes and evidence. An extension for [Straps](https://github.com/ducharmemp/straps).
 
-The project name is straps-exoskeleton. Nix packages and modules use `straps-exoskeleton`; the Lua module remains `straps_collab` and the commands remain `:StrapsCollab` and `:StrapsCollabOpen`.
+```org
+#+TITLE: retry-policy
 
-## Setup
+* Question
+Should the HTTP client retry on 429 responses?
 
-Requires Neovim 0.11 or newer and straps.nvim. Install both plugins on your runtimepath, then register the collaboration entries after straps setup and before creating agent sessions:
+* Evidence
+- transport.lua:88 retries only on connection errors.
+- The API returns Retry-After on 429.
 
-```lua
-require('straps').setup()
-require('straps_collab').setup()
+* Decision
+Retry once, honoring Retry-After.
 ```
 
-`setup(opts)` accepts an optional table, returns the module, and calls the existing `register()` entry. There are no options; unknown keys warn, and non-table arguments raise an error. Registration adds tools and `fn.system_prompt_layer.collab`. Existing transcripts keep their original system prompt. Start a new straps session to receive the prompt fragment. The commands also register entries when invoked, but cannot retrofit a stored system prompt.
+Use a notebook to keep a question, its evidence and the decision in one file outside the transcript; the file stays after the session ends, and several sessions can subscribe to it. A notebook is a plain Org file that opens in a split window beside the session. Org is the outline format of Emacs Org mode. The example above shows an edited notebook; `:StrapsCollab` creates new notebooks from its own template. The notebook has no required headings, and both of you can write specifications and code in it.
 
-orgmode.nvim is optional. Every collaboration buffer receives filetype `org` when loaded. Configure orgmode.nvim yourself for its folding, TODO, agenda, and link features; this plugin does not override its configuration or execute source blocks.
+Starting or opening a notebook from a session subscribes that session to it. Each time you save changes to the notebook, every subscribed session receives a diff (the lines added and removed since it last saw the notebook). Saving starts a run in each idle subscribed session. `:help straps-collab-hooks` lists every case.
 
-## Start and revisit
+Straps sends the extension's tool definitions, tool results and prompt text to your session's provider. After you approve disclosure, `collab_goal_assess` and `collab_goal_challenge` send the title, scope, requirement and check to the configured reviewer in a separate request. An assessment adds the guarded command observation. A challenge adds your claim. **The reviewer can use a different provider from the session.** The verdict can quote command output back to the session's provider.
 
-From a straps session buffer, run:
+straps-exoskeleton stores notebooks as files in Neovim's data directory, `stdpath('data')/straps/collab`. Each diff a save delivers goes to the subscribed session's provider. Usage charges may apply to assessments, challenges and each run a save starts. See `:help straps-collab-data`.
+
+## Requirements
+
+Neovim 0.11 or newer and Straps. [orgmode.nvim](https://github.com/nvim-orgmode/orgmode) is optional.
+
+## Install
+
+Included in [straps-suite](https://github.com/ducharmemp/straps-suite) as `extensions.exoskeleton`.
+
+Try it: `nix run github:ducharmemp/straps-exoskeleton#trynix`. `trynix` is a flake package that starts Neovim with Straps and this extension configured. Inside it, run `:StrapsLogin` to enter an Anthropic API key, then `:Straps` to open a session.
+
+## Quick start
+
+From a Straps session buffer, run:
 
 ```vim
 :StrapsCollab my-proposal
 ```
 
-The command creates a new file and opens it in a split, preserving the transcript window. The command calls the Lua start function with the session context directly, so it does not pass through the tool guard chain. Outside a straps session, it reports an error notification and creates no file. Agents can call `collab_start` with a name or omit the name for a timestamped filename.
+A new notebook opens in a split and the session subscribes to its saves. Write in it and save; the agent receives the diff. Run `:StrapsCollabOpen` to pick an existing notebook and subscribe the current session to it.
 
-Files live in `stdpath('data')/straps/collab`, independent of the current repository. Every start creates a new file: repeated names and timestamp collisions receive numeric suffixes. `collab_open` requires a name, creates or reopens that file, and subscribes the calling session to its saves. A session can subscribe to several notebooks, and several sessions can subscribe to one notebook.
+For a specification, run `:StrapsGoal Keep session history intact after cancellation` from a session. In the new `goal.org` (or numbered variant), fill in `- R1: Late callbacks must leave history unchanged.` under Requirements. Under Checks, write `- R1: Deliver a callback after cancellation and compare history before and after.` Save and check the session for the diff. Creation starts no agent run.
 
-To reopen an existing notebook and subscribe the session you are in, run this from the session buffer:
+Check `#+PROJECT:` before running a check. `:StrapsGoal` records the canonical path to Neovim’s global working directory. Checks start there even if you change directories. The command shows the project path to the session provider and, for an approved assessment, the reviewer.
 
-```vim
-:StrapsCollabOpen
-:StrapsCollabOpen my-proposal
+To mark evidence stale when a file changes, add `- R1: tests/cancellation_spec.lua` under `* Sources`. Use one row per file relative to the project directory. Save each source before running status. See `:help :StrapsGoalStatus` for file limits and permissions.
+
+Run `:StrapsGoalStatus` from the notebook before checking R1. Under Evidence references, add `- R1@<revision>: cancellation_spec.lua:83, run 42` using the reported revision and your run’s reference. Run status again and look for `matching`. Change a listed file, save it and run status again. Look for `stale` on R1. Agents can use `collab_goal_status` without changing save notifications. A match does not verify results or cover unlisted files. Exoskeleton starts no further work toward the goal on a match.
+
+For independent review, ask the agent to call `collab_goal_review {name = 'goal', id = 'R1'}`. Replace `goal` with the notebook’s name without `.org`, including any numeric suffix. Check the JSON revision against `:StrapsGoalStatus`. The tool selects matching references for R1 and counts stale and unstamped references. It starts no reviewer. When authorized, give a fresh read-only reviewer the JSON and observed results. Require citations for `supported` or `contradicted`. Use `insufficient` when the results establish neither verdict.
+
+To ask for a counterexample, use `collab_goal_challenge {name = 'goal', id = 'R1', claim = 'Late callbacks leave history unchanged.'}`. The reviewer proposes an `untested` scenario and an observation that would disprove the claim, or explains `no_candidate`. Neither result changes an assessment verdict. The challenge runs no command.
+
+Have the agent choose an independent, authorized `collab_goal_check` for the same ID, revision and claim. Report a counterexample as reproduced only if the scenario falls within scope and `O1` shows both the scenario conditions and the observation that disproves the claim. See `:help tool.collab_goal_challenge`.
+
+To collect output from an authorized command, use `collab_goal_check {name = 'goal', id = 'R1', command = 'busted tests/collab_spec.lua'}` in the Exoskeleton development shell. Use the actual notebook name and a command relevant to the requirement. This tool requires Straps with `pipeline.observe_command` and permission to run bash. Check the revision against status and inspect `observation` for the command, exit code and guarded output. The provider receives the output. Cite the test source when a passing summary omits the behavior under review. Copied results have no authenticity guarantee.
+
+For an independent assessment, use `collab_goal_assess` with the same arguments instead of `collab_goal_check`. The tool runs the command before asking you to approve the reviewer request. Check the destination and inspect the request for secrets. Compare the returned revision and citations with the specification and command output before acting on the verdict. A failed review can still leave command effects. See `:help tool.collab_goal_assess` for requirements and limits.
+
+Exoskeleton adds `follow_up` advice to the first `contradicted` or `insufficient` result across all goals in a Straps run. It asks the agent to investigate a discrepancy or gather better evidence. Later unresolved results ask for a blocker report. Captured results count even if the agent never reads them. The advice grants no permissions and starts no commands or new runs.
+
+## Standalone install
+
+lazy.nvim:
+
+```lua
+{
+  'ducharmemp/straps-exoskeleton',
+  lazy = false,
+  dependencies = { 'ducharmemp/straps' },
+  main = 'straps_collab',
+  opts = {},
+}
 ```
 
-Without a name, the command opens a picker of the notebooks in the collaboration root through straps' `require('straps.ui').pick`, which uses snacks.nvim's picker when installed and `vim.ui.select` otherwise. Each row shows the name, the `#+TITLE` when it is set and differs from the name, the modification time, and the buffer numbers of sessions already subscribed, newest first. Files whose names the command cannot address, such as names with spaces or an uppercase `.ORG`, are left out, so `collab_list` can show files the picker does not. With no notebooks, the command reports the root directory and opens no picker. After a pick, focus returns to the session's window in the current tab before the split opens. With a name, the command opens that notebook directly; `<Tab>` completes names. The command reaches only notebooks directly in the root. It refuses a missing notebook and a loaded notebook buffer whose file is gone from disk. It reuses a window in the current tab that already shows the notebook, otherwise it opens a split. Running it again for a notebook the session already subscribes to keeps that subscription and resets its baseline. Like `:StrapsCollab`, it calls the Lua functions directly and does not pass through the tool guard chain.
+Keep your Straps spec with its `setup()` call; lazy.nvim runs it before this extension's setup.
 
-Optional `dir` arguments must resolve within the global collaboration directory. File and directory symlinks below that root are refused. These checks prevent accidental escapes; they do not provide a sandbox against another process changing filesystem paths during an operation.
+vim.pack (requires Neovim 0.12):
 
-## Save notifications
-
-Subscriptions use buffer-local `BufWritePost` autocmds. They follow buffer renames, deduplicate repeated subscriptions, and coalesce saves queued before the scheduled callback runs. Each subscriber receives one `[straps]` notice, carrying a unified diff of the saved buffer against what that session last saw: its previous notice, its last `collab_read`, `collab_open`, or `collab_start`, its last `:StrapsCollabOpen`, its own collab write, or the buffer at subscribe time. The notice frames the diff as notebook data, not instructions. A diff over 20000 bytes is replaced by an instruction to call `collab_read`. A save with no changes since the session's last view sends no notice and starts no run. Running agents receive steering. An idle subscriber starts a run with the pending diffs in its first request. A stopped session or one with an unsent draft receives the notice without starting. On older straps versions, stopping an already idle session records no pause; cancel an active run or unsubscribe to suppress wakes. The normal permission gate still applies to every tool call. When a save starts runs, one `INFO` notification names the session buffers it started.
-
-A subscribed session's own `collab_edit` or `collab_patch` sends it no notice. If that write also saved changes the session had not seen, such as unsaved human edits, the tool result carries their diff, with line numbers of the buffer before the edit. Other subscribers receive a diff that includes the write. Writes made with `noautocmd`, including straps file tools, do not emit `BufWritePost` and therefore do not generate these notices.
-
-Unsubscribing cancels notices still queued in this plugin. Unloading or wiping either the notebook or the session removes that subscription. Notices already delivered to straps cannot be withdrawn. Reopening a notebook after unload requires subscribing again, with `:StrapsCollabOpen`, `collab_open`, or `collab_subscribe`.
-
-Subscriptions last for this Neovim process. Cross-process notifications and notifications for unsaved edits are deferred. Notebook edits neither authorize commands nor change permission grants.
-
-## Tools
-
-- `collab_start {name?, dir?}` creates a unique file, subscribes the calling session, opens the notebook in a split without moving focus, and returns the live buffer content with line numbers.
-- `collab_open {name, dir?}` creates or reopens the named file, subscribes the calling session, opens it in a split when no window shows it, and returns the live buffer content. `name` is required.
-- `collab_read {bufnr?, name?, dir?}` returns the notebook's live buffer content with line numbers, including unsaved edits. It takes a buffer number or notebook name, never a filesystem path, and declares capability `read` in `fn.capability`. Like the built-in `context` tool, it has no `path` argument for a permission layer to resolve against the project root.
-- `collab_edit {bufnr?, name?, dir?, old_string, new_string, replace_all?}` replaces exact text in the notebook buffer as one undo step and saves it.
-- `collab_patch {bufnr?, name?, dir?, hunks}` applies 1-based inclusive line hunks (`start_line`, `end_line`, `new_text`, optional `expected_old_text`) to the notebook buffer as one undo step and saves it.
-- `collab_subscribe {bufnr?, name?, dir?, path?}` subscribes the calling session to an existing regular file under the collaboration root. `path` remains for compatibility. Later notices diff against the buffer at subscribe time, so call `collab_read` after subscribing.
-- `collab_unsubscribe {bufnr?, name?, dir?, path?}` removes that session's subscription without loading a file. When it removes nothing, the result gives the reason.
-- `collab_list {}` lists up to 500 regular org files in the root directory, sorted by name, and subscriptions for loaded buffers. It does not create directories or load files; nested directories are not enumerated.
-
-`collab_read`, `collab_edit`, and `collab_patch` each require one of `bufnr` or `name`. Both edit tools declare capability `edit`, take no `path` argument, run the straps disk-change and concurrent-writer checks, stamp the session as the writer, return a diff of unseen changes their write saved when the calling session is subscribed, and notify other subscribers of the save. Agents must not use `read_file`, `edit_file`, `patch_file`, or `write_file` on notebooks. `collab_open` and `collab_start` declare capability `edit`; `collab_subscribe`, `collab_unsubscribe`, `collab_read`, and `collab_list` declare `read`.
-
-`hook.collab_on_write` produces notices under the subscriber's registry scope. It receives `{ buf, file, match, diff }` and returns the notice text; an empty `diff` returns no notice. Hook failures produce an editor error notification, restore the previous scope, and keep the session's baseline, so the next notice includes the missed change.
-
-## Tests
-
-Enter `nix develop` for Neovim, busted, and nlua. Run a focused spec with `busted tests/collab_spec.lua`. Run the full suite with a fresh Neovim per spec:
-
-```sh
-fail=0
-for spec in tests/*_spec.lua; do
-  busted "$spec" || fail=1
-done
-exit "$fail"
+```lua
+vim.pack.add({
+  'https://github.com/ducharmemp/straps',
+  'https://github.com/ducharmemp/straps-exoskeleton',
+})
+require('straps').setup()
+require('straps_collab').setup()
 ```
 
-`nix flake check path:.` runs the packaged checks against the working directory, including integration against its public Straps input. Unit tests execute the registered Lua source strings with a test registry and real Neovim buffers and autocmds. Run `STRAPS_ROOT=/path/to/straps busted tests/integration_spec.lua` for a local core checkout. The former `STRAPS_TEST_RTP` variable remains a compatibility fallback; without either variable the integration spec reports a pending test. The development shell sets `STRAPS_ROOT` to its Straps input.
+Nixvim flake inputs:
 
-## Nix installation
+```nix
+{
+  inputs.straps.url = "github:ducharmemp/straps";
+  inputs.straps-exoskeleton.url = "github:ducharmemp/straps-exoskeleton";
+}
+```
 
-`nix build --no-link path:.` builds the Vim plugin package. The flake exports `packages.<system>.default`, `packages.<system>.straps-exoskeleton`, and `overlays.default` with `vimPlugins.straps-exoskeleton`.
-
-For Nixvim, import both plugins' modules and enable them:
+Nixvim configuration:
 
 ```nix
 {
@@ -92,14 +109,39 @@ For Nixvim, import both plugins' modules and enable them:
     inputs.straps-exoskeleton.nixvimModules.default
   ];
   plugins.straps.enable = true;
-  plugins."straps-exoskeleton".enable = true;
+  plugins.straps-exoskeleton.enable = true;
 }
 ```
 
-Use your own flake input names in place of `straps` and `straps-exoskeleton`. This flake exports `nixvimModules.default` and `nixvimModules."straps-exoskeleton"` as aliases. The module installs the plugin and appends its registration after straps' normal setup snippet with `lib.mkAfter`. Override `plugins."straps-exoskeleton".package` to use another build. There is no settings option because `register()` takes no configuration.
+The Nixvim module calls `require('straps_collab').register()` after Straps' setup. Omit the manual `setup()` call to use the defaults.
 
-The module does not enable or configure straps.nvim or orgmode.nvim. Enable straps as shown above; orgmode.nvim remains optional. With this module, omit the manual `require('straps_collab').register()` from the setup instructions.
+## Configuration
 
-Without Nixvim, add the package alongside straps.nvim to your Neovim plugin list and use the manual setup above.
+`collab_goal_assess` and `collab_goal_challenge` share the `assessment` settings. The reviewer follows the session provider by default. It uses `gpt-6.1-sol` at low effort for OpenAI, `claude-haiku-4-5-20251001` for Anthropic and Straps' selected model for llama.cpp. Neither tool tries another provider if the reviewer is unavailable.
 
-The `nixvim-module` flake check evaluates disabled, enabled, custom-package, alias, and setup-order behavior using `lib.evalModules` with a minimal option schema. It is a module contract test, not an evaluation of a complete Nixvim configuration.
+To use llama.cpp for both tools in every session, configure `straps_collab` after Straps setup. Replace `my-local-model` with your server's model ID.
+
+```lua
+require('straps_collab').setup({
+  assessment = {
+    provider = 'llamacpp',
+    llamacpp = { model = 'my-local-model' },
+  },
+})
+```
+
+Set `assessment.openai.model`, `assessment.anthropic.model` or `assessment.llamacpp.model` to any model ID the provider supports for the request. Check the endpoint and model in the disclosure prompt. See `:help straps-collab-config` for per-provider settings and authentication.
+
+## Documentation
+
+`:help straps-exoskeleton` covers commands, tools, save notifications and the Nix package outputs. `:checkhealth straps_collab` checks registration.
+
+The Nix packages, the overlay attribute and the Nixvim module use the project name, straps-exoskeleton. The Lua module `straps_collab`, the commands `:StrapsCollab` and `:StrapsCollabOpen`, and the help file `straps-collab.txt` keep an older name.
+
+## Development
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the test commands.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

@@ -1,0 +1,47 @@
+# Contributing to straps-exoskeleton
+
+## Run the tests
+
+The development shell provides Neovim, busted and nlua, and sets `STRAPS_ROOT` to its Straps input.
+
+1. Run one spec:
+
+   ```sh
+   nix develop --no-write-lock-file -c busted tests/collab_spec.lua
+   ```
+
+2. Run the full suite with a fresh Neovim per spec:
+
+   ```sh
+   nix develop --no-write-lock-file -c bash -c 'fail=0; for s in tests/*_spec.lua; do busted "$s" || fail=1; done; exit "$fail"'
+   ```
+
+   The command exits 0 when every spec passes.
+
+Unit tests run the registered Lua source strings with a test registry and real Neovim buffers and autocmds.
+
+## Integration tests
+
+`tests/integration_spec.lua` runs against the Straps tree that `STRAPS_ROOT` names. The development shell sets `STRAPS_ROOT` to the flake's Straps input, so the full-suite command above runs the integration spec too. To test another Straps checkout, override the variable:
+
+```sh
+nix develop --no-write-lock-file -c env STRAPS_ROOT=/path/to/straps busted tests/integration_spec.lua
+```
+
+Set `COLLAB_REQUIRE_OBSERVE=1` alongside `STRAPS_ROOT` to require `pipeline.observe_command` and exercise a real command. Without the flag, the test checks the upgrade error when Straps lacks the function.
+
+Outside the development shell, set `STRAPS_ROOT` yourself. The former `STRAPS_TEST_RTP` variable remains a compatibility fallback. Without either variable, the integration spec reports a pending test.
+
+## Flake checks
+
+`nix flake check --no-write-lock-file path:.` runs the packaged checks against the working directory, including integration against the flake's public Straps input.
+
+The `nixvim-module` check evaluates disabled, enabled, custom-package, alias and setup-order behavior with `lib.evalModules` and a minimal option schema. It tests the module contract; it does not evaluate a complete Nixvim configuration.
+
+## Documentation
+
+Behavior changes go in `doc/straps-collab.txt` in the same change. Change `README.md` only when the change alters the pitch, the requirements, the install steps, the quick start, the headline features or a data disclosure; the README holds no full option reference, limits or edge cases. Regenerate `doc/tags` after editing the help file:
+
+```sh
+nvim --clean --headless -c 'helptags doc' -c q
+```

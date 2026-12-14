@@ -500,6 +500,252 @@ describe('collaboration behavior', function()
     vim.cmd('close')
   end)
 
+  local function specification()
+    return { '#+TITLE: Goal', '* Scope and exclusions', 'Scope', '* Requirements', '- R1: A', '- R2: A',
+      '* Checks', '- R1: B', '- R2: B', '* Tasks', 'TODO', '* Evidence references' }
+  end
+
+  describe('GoalCheck', function()
+    local core, pipeline, ctx, buf, args, calls, output
+    before_each(function()
+      core, pipeline = package.loaded.straps, package.loaded['straps.pipeline']
+      package.loaded.straps = { config = { max_tool_result_bytes = 1024 } }
+      ctx, calls, output = target(), 0, '✓\n"quoted"'
+      local _, b = opened('check', ctx)
+      buf = b
+      vim.api.nvim_buf_set_lines(buf, 0, -1, false, specification())
+      args = { bufnr = buf, id = 'R1', command = 'exit 7', timeout_ms = 3000 }
+      package.loaded['straps.pipeline'] = { observe_command = function(input, session)
+        calls = calls + 1
+        return { command = input.command, exit = 7, stdout = output, stderr = tostring(session == ctx and input.timeout_ms) }
+      end }
+    end)
+    after_each(function()
+      package.loaded.straps, package.loaded['straps.pipeline'] = core, pipeline
+    end)
+    local function run() return call('goal_check', args, ctx) end
+
+    it('binds command output to the current review', function()
+      local spec = reg.get('tool.collab_goal_check')
+      check(spec.capability == 'exec')
+      check(vim.deep_equal(spec.input_schema.required, { 'id', 'command' }))
+      check(reg.get('tool.collab_goal_review').input_schema.properties.command == nil)
+      local packet = vim.json.decode(run())
+      check(calls == 1 and packet.revision == vim.json.decode(call('goal_review', args, ctx)).revision)
+      check(packet.observation.id == 'O1' and packet.observation.command == args.command)
+      check(packet.observation.exit == 7 and packet.observation.stderr == '3000')
+      check(packet.observation.stdout == output and packet.verdict == nil)
+      check(vim.bo[buf].modified and #reg.notices == 0)
+    end)
+
+    it('requires a valid target and a compatible runner', function()
+      args.id = 'R9'
+      fails(run, 'unknown')
+      check(calls == 0)
+      package.loaded['straps.pipeline'] = {}
+      fails(run, 'update Straps')
+    end)
+
+    it('rejects changed requirements and propagates permission refusals', function()
+      local runner = package.loaded['straps.pipeline']
+      runner.observe_command = function() error('denied') end
+      fails(run, 'denied')
+      runner.observe_command = function()
+        vim.api.nvim_buf_set_lines(buf, 4, 5, false, { '- R1: changed' })
+        return {}
+      end
+      fails(run, 'specification changed')
+    end)
+
+    it('rejects invalid text and packets over the encoded byte limit', function()
+      output = '\255'
+      fails(run, 'UTF-8')
+      output = string.rep('"', 520)
+      fails(run, 'max_tool_result_bytes')
+      output = ''
+      local revision = vim.json.decode(call('goal_review', args, ctx)).revision
+      vim.api.nvim_buf_set_lines(buf, -1, -1, false, { '- R1@' .. revision .. ': ' .. string.rep('a', 1024) })
+      fails(run, 'max_tool_result_bytes')
+    end)
+  end)
+  it('GoalReview selects matching references for one live requirement without consuming notices', function()
+    local ctx = target()
+    local path, buf = opened('review', ctx)
+    local lines = specification()
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    save(buf)
+    lines[5], lines[6] = '- R1: edited', '- R2: unrelated'
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    local status = call('goal_status', { bufnr = buf }, ctx)
+    local first, second = status:match('R1@(%x+)'), status:match('R2@(%x+)')
+    vim.api.nvim_buf_set_lines(buf, -1, -1, false, {
+      '- R1@' .. first .. ': run "A"', '- R1@' .. second .. ': obsolete', '- R1: notes',
+      '- R2@' .. second .. ': unrelated', '- R1@' .. first .. ': run B', '- R1: more notes',
+    })
+    local json = call('goal_review', { name = 'review', id = 'R1' }, ctx)
+    local result = vim.json.decode(json)
+    check(result.id == 'R1' and result.revision == first)
+    check(result.title == 'Goal' and result.scope == 'Scope\n')
+    check(result.requirement == 'edited' and result.check == 'B')
+    check(result.stale == 1 and result.unstamped == 2)
+    check(#result.evidence == 2)
+    check(result.evidence[1].line == 13 and result.evidence[1].text == 'run "A"')
+    check(result.evidence[2].line == 17 and result.evidence[2].text == 'run B')
+    check(not json:find('unrelated') and not json:find('obsolete') and not json:find('notes'))
+    check(vim.bo[buf].modified and vim.fn.readfile(path)[5] == '- R1: A')
+    drain()
+    check(#reg.notices == 1 and reg.notices[1].text:find('+- R1: A', 1, true) ~= nil)
+  end)
+
+  it('GoalReview returns an empty array and rejects invalid targets and ambiguous specifications', function()
+    local _, buf = opened('review')
+    local lines = specification()
+    lines[6] = '- R2: '
+    local function review(id) return call('goal_review', { bufnr = buf, id = id }) end
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+    local result = vim.json.decode(review('R1'))
+    check(vim.islist(result.evidence) and #result.evidence == 0)
+    check(result.stale == 0 and result.unstamped == 0)
+    fails(function() review('R2') end, 'incomplete requirement or check')
+    fails(function() review('R3') end, 'unknown ID')
+    fails(function() review('R01') end, 'expected an ID')
+    fails(function() review(nil) end, 'expected an ID')
+    fails(function() call('goal_review', { path = 'review.org', id = 'R1' }) end, 'pass bufnr or name')
+    vim.api.nvim_buf_set_lines(buf, 5, 6, false, { '- R1: duplicate' })
+    fails(function() review('R1') end, 'duplicate requirement')
+    vim.api.nvim_buf_set_lines(buf, 5, 6, false, { ' continuation' })
+    fails(function() review('R1') end, 'malformed requirement')
+    local tool = reg.get('tool.collab_goal_review')
+    check(tool.capability == 'read' and tool.input_schema.properties.path == nil)
+    check(tool.input_schema.required[1] == 'id' and tool.input_schema.properties.id.type == 'string')
+    check(reg.get('tool.collab_goal_status').input_schema.properties.id == nil)
+  end)
+  it('GoalStatus distinguishes no scope lines from one blank line', function()
+    local status = require('straps_collab.goal').status
+    local lines = specification()
+    lines[3] = ''
+    lines[13] = '- R1@' .. status(lines):match('R1@(%x+)') .. ': run'
+    table.remove(lines, 3)
+    check(status(lines):find('stale: run', 1, true) ~= nil)
+  end)
+  it('GoalStatus compares each reference and isolates specification changes', function()
+    local status = require('straps_collab.goal').status
+    local lines = specification()
+    local initial = status(lines)
+    local first, second = initial:match('R1@(%x+)'), initial:match('R2@(%x+)')
+    check(first == vim.fn.sha256('2:R14:Goal6:Scope\n1:A1:B'))
+    check(second ~= nil and second ~= first)
+    check(initial:find('R1: missing evidence', 1, true) ~= nil)
+    lines[13] = '- R1@' .. first .. ': run 1'
+    lines[14] = '- R1@' .. second .. ': run 2'
+    lines[15] = '- R1: notes'
+    lines[16] = '- R2@' .. second .. ': run 3'
+    lines[11] = 'DONE'
+    local result = status(lines)
+    check(result:find('R1 line 13: matching: run 1', 1, true) ~= nil)
+    check(result:find('R1 line 14: stale: run 2', 1, true) ~= nil)
+    check(result:find('R1 line 15: unstamped: notes', 1, true) ~= nil)
+    for _, i in ipairs({ 5, 8, 1, 3 }) do
+      local changed = vim.deepcopy(lines)
+      changed[i] = changed[i] .. ' changed'
+      local report = status(changed)
+      check(report:find('R1 line 13: stale', 1, true) ~= nil)
+      check(report:find('R2 line 16: ' .. (i < 4 and 'stale' or 'matching'), 1, true) ~= nil)
+    end
+  end)
+
+  it('GoalStatus rejects ambiguous rows and identifies missing definitions', function()
+    local status = require('straps_collab.goal').status
+    local lines = specification()
+    lines[13] = '- R1@' .. status(lines):match('R1@(%x+)') .. ': run'
+    for _, extra in ipairs({ '  continuation', '- R1@abc: bad', '- R1: ', '* Checks' }) do
+      lines[14] = extra
+      check(status(lines):find('unassessed: run', 1, true) ~= nil)
+    end
+    lines[14] = nil
+    lines[6] = '- R1: duplicate'
+    check(status(lines):find('duplicate requirement', 1, true) ~= nil)
+    lines[6], lines[9] = '- R2: ', '- R2: '
+    lines[14] = '- R3: orphan ref'
+    table.insert(lines, 9, '- R4: orphan check')
+    local result = status(lines)
+    check(result:find('R2: incomplete requirement', 1, true) ~= nil)
+    check(result:find('R2: incomplete check', 1, true) ~= nil)
+    check(result:find('R2@', 1, true) == nil)
+    check(result:find('orphan: orphan ref', 1, true) ~= nil)
+    check(result:find('R4: orphan check', 1, true) ~= nil)
+  end)
+
+  it('GoalStatus preserves pending notices, filetype and unsaved edits', function()
+    dofile('plugin/straps_collab.lua')
+    local ctx = target()
+    local path, buf = opened('spec', ctx)
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, specification())
+    save(buf)
+    vim.bo[buf].filetype = 'text'
+    vim.api.nvim_buf_set_lines(buf, 4, 5, false, { '- R1: edited' })
+    local result = call('goal_status', { name = 'spec' }, ctx)
+    check(result:match('R1@(%x+)') == vim.fn.sha256('2:R14:Goal6:Scope\n6:edited1:B'))
+    check(vim.bo[buf].filetype == 'text' and vim.bo[buf].modified)
+    check(vim.fn.readfile(path)[5] == '- R1: A')
+    vim.api.nvim_buf_call(buf, function() vim.cmd('StrapsGoalStatus') end)
+    notified(result)
+    drain()
+    check(#reg.notices == 1 and reg.notices[1].text:find('+- R1: A', 1, true) ~= nil)
+    check(reg.get('tool.collab_goal_status').capability == 'read')
+    check(reg.get('tool.collab_goal_status').input_schema.properties.path == nil)
+  end)
+
+  it('GoalStatus reads saved specifications without loading buffers and refuses other files', function()
+    local root = tmp .. '/straps/collab'
+    vim.fn.mkdir(root, 'p')
+    local path = root .. '/saved.org'
+    local lines = specification()
+    lines[13] = '- R1@' .. vim.fn.sha256('2:R14:Goal6:Scope\n1:A1:B') .. ': saved'
+    vim.fn.writefile(lines, path)
+    check(call('goal_status', { name = 'saved' }, target()):find('matching: saved', 1, true) ~= nil)
+    check(vim.fn.bufnr(path) == -1)
+    local link = root .. '/link.org'
+    local buf = vim.fn.bufadd(link)
+    vim.uv.fs_symlink(path, link)
+    fails(function() call('goal_status', { bufnr = buf }) end, 'regular file')
+    check(not vim.api.nvim_buf_is_loaded(buf))
+    vim.fn.writefile(lines, root .. '/other.txt')
+    fails(function() call('goal_status', { bufnr = vim.fn.bufadd(root .. '/other.txt') }) end, '.org notebook')
+    fails(function() call('goal_status', { path = path }) end, 'pass bufnr or name')
+  end)
+  it('creates a subscribed StrapsGoal specification without treating the outcome as a path', function()
+    dofile('plugin/straps_collab.lua')
+    local ctx = target()
+    vim.api.nvim_set_current_buf(ctx.bufnr)
+    vim.cmd('StrapsGoal Keep a/b intact')
+    local path = tmp .. '/straps/collab/goal.org'
+    local lines = vim.fn.readfile(path)
+    check(lines[1] == '#+TITLE: Keep a/b intact')
+    check(table.concat(lines, '\n'):find('* Requirements\n- R1: \n\n* Checks\n- R1: ', 1, true) ~= nil)
+    drain()
+    check(#reg.notices == 0)
+    vim.api.nvim_buf_set_lines(0, -1, -1, false, { 'R1 evidence' })
+    vim.cmd('silent write')
+    drain()
+    check(#reg.notices == 1 and reg.notices[1].target == ctx.bufnr and reg.notices[1].text:find('+R1 evidence', 1, true) ~= nil)
+    vim.cmd('close')
+    vim.cmd('StrapsGoal Another outcome')
+    check(vim.fn.expand('%:t') == 'goal-1.org')
+    vim.cmd('close')
+    check(reg.call('fn.system_prompt_layer.collab'):find('link its check and evidence by ID', 1, true) ~= nil)
+  end)
+
+  it('rejects missing and multiline StrapsGoal outcomes before creating files', function()
+    dofile('plugin/straps_collab.lua')
+    local ctx = target()
+    vim.api.nvim_set_current_buf(ctx.bufnr)
+    vim.cmd('StrapsGoal')
+    notified('straps_collab: provide a nonempty one-line outcome')
+    local ok, err = pcall(require('straps_collab.collab').start, { name = 'goal', outcome = 'a\nb' }, ctx)
+    check(not ok and tostring(err):find('nonempty one-line outcome', 1, true) ~= nil)
+    check(vim.uv.fs_stat(tmp .. '/straps/collab') == nil)
+  end)
   describe('StrapsCollabOpen', function()
     local collab
     local function notebook(name, lines)
