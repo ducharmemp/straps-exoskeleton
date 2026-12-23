@@ -22,7 +22,9 @@ Starting or opening a notebook from a session subscribes that session to it. Eac
 
 Straps sends the extension's tool definitions, tool results and prompt text to your session's provider. After you approve disclosure, `collab_goal_assess` and `collab_goal_challenge` send the title, scope, requirement and check to the configured reviewer in a separate request. An assessment adds the guarded command observation. A challenge adds your claim. **The reviewer can use a different provider from the session.** The verdict can quote command output back to the session's provider.
 
-straps-exoskeleton stores notebooks as files in Neovim's data directory, `stdpath('data')/straps/collab`. Each diff a save delivers goes to the subscribed session's provider. Usage charges may apply to assessments, challenges and each run a save starts. See `:help straps-collab-data`.
+`:StrapsGoal` asks before each reviewer request. Inspect the project path, specification, revisions, final answer and any command observations for secrets. A permission classifier can see the notebook buffer number and final answer before you approve disclosure.
+
+straps-exoskeleton stores notebooks as files in Neovim's data directory, `stdpath('data')/straps/collab`. Each diff a save delivers goes to the subscribed session's provider. Usage charges may apply to goal runs, reviews, assessments, challenges and each run a save starts. See `:help straps-collab-data`.
 
 ## Requirements
 
@@ -44,7 +46,19 @@ From a Straps session buffer, run:
 
 A new notebook opens in a split and the session subscribes to its saves. Write in it and save; the agent receives the diff. Run `:StrapsCollabOpen` to pick an existing notebook and subscribe the current session to it.
 
-For a specification, run `:StrapsGoal Keep session history intact after cancellation` from a session. In the new `goal.org` (or numbered variant), fill in `- R1: Late callbacks must leave history unchanged.` under Requirements. Under Checks, write `- R1: Deliver a callback after cancellation and compare history before and after.` Save and check the session for the diff. Creation starts no agent run.
+## Run a goal
+
+**`:StrapsGoal` starts work when you create the notebook.** Use `:StrapsCollab` to open a notebook without starting a run. Saving changes can start a run. From an idle top-level session with no draft or queued messages, run:
+
+```vim
+:StrapsGoal Keep session history intact after cancellation
+```
+
+Check the outcome and project in `goal.org` (or its numbered variant). Review the agent’s requirements and checks. For example, pair `- R1: Late callbacks must leave history unchanged.` with `- R1: Deliver a callback after cancellation and compare history before and after.`
+
+Read the review result after the agent’s answer. The reviewer must explain how fresh command output supports the outcome and each requirement and quote the evidence. Inspect the expanded command and timeout before approving each check. The reviewer can request up to two commands per attempt. Exoskeleton allows two further attempts by default. Use `:StrapsStop` to stop the run. Reopening the notebook does not resume review. See `:help :StrapsGoal` for session and Straps version requirements.
+
+## Check a specification by hand
 
 Check `#+PROJECT:` before running a check. `:StrapsGoal` records the canonical path to Neovim’s global working directory. Checks start there even if you change directories. The command shows the project path to the session provider and, for an approved assessment, the reviewer.
 
@@ -117,12 +131,13 @@ The Nixvim module calls `require('straps_collab').register()` after Straps' setu
 
 ## Configuration
 
-`collab_goal_assess` and `collab_goal_challenge` share the `assessment` settings. The reviewer follows the session provider by default. It uses `gpt-6.1-sol` at low effort for OpenAI, `claude-haiku-4-5-20251001` for Anthropic and Straps' selected model for llama.cpp. Neither tool tries another provider if the reviewer is unavailable.
+`:StrapsGoal`, `collab_goal_assess` and `collab_goal_challenge` share the `assessment` settings. The reviewer follows the session provider by default. It uses `gpt-6.1-sol` at low effort for OpenAI, `claude-haiku-4-5-20251001` for Anthropic and Straps' selected model for llama.cpp. Exoskeleton tries no other provider if the reviewer is unavailable.
 
-To use llama.cpp for both tools in every session, configure `straps_collab` after Straps setup. Replace `my-local-model` with your server's model ID.
+To use llama.cpp for review in every session, configure `straps_collab` after Straps setup. Replace `my-local-model` with your server's model ID. Set `goal_continuations` to a nonnegative integer. Use `0` to keep the first review and disable further attempts.
 
 ```lua
 require('straps_collab').setup({
+  goal_continuations = 2,
   assessment = {
     provider = 'llamacpp',
     llamacpp = { model = 'my-local-model' },

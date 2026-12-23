@@ -66,7 +66,8 @@ After Straps setup and before you create agent sessions, call: >lua
     require('straps_collab').setup()
 <
 setup(opts) calls register() and returns the module. The optional table
-accepts `assessment` (|straps-collab-config|). Unknown top-level keys warn.
+accepts `assessment` and `goal_continuations` (|straps-collab-config|).
+Unknown top-level keys warn.
 Passing a non-table argument raises an error. Registration adds the tools
 and fn.system_prompt_layer.collab.
 Existing transcripts keep the system prompt stored in them, so start a new
@@ -166,9 +167,15 @@ that Straps runs before each agent tool call (|straps-guards|).
 
                                                                 *:StrapsGoal*
 :StrapsGoal {outcome}
-    Create a notebook as with |:StrapsCollab|. Give a nonempty one-line
-    outcome. Check the title for your text. The filename starts at goal.org
-    and takes a numeric suffix on collision. Reopen with |:StrapsCollabOpen|.
+    Create a notebook, subscribe the session and start work on a nonempty
+    one-line outcome. Use |:StrapsCollab| to create a notebook without
+    starting a run. The filename starts at goal.org and takes a numeric
+    suffix on collision.
+
+    Use an idle parentless session with no unsent draft or queued messages.
+    The command refuses sessions with readonly or allow restrictions.
+    Straps must provide steering.goal_ready, steering.start_goal and
+    pipeline.strict_observation.
     The #+PROJECT: header records the canonical absolute path to Neovim's
     global working directory at creation. Check the path before running a
     command. Goal checks start there even after you change directories.
@@ -176,11 +183,36 @@ that Straps runs before each agent tool call (|straps-guards|).
     Use stable identifiers to connect requirements to checks and evidence.
     Example: R1 requires history to survive cancellation. To check R1, send
     a late callback and compare history before and after. Keep tasks separate
-    and cite evidence instead of copying logs. The headings are optional.
+    and cite evidence instead of copying logs. Use the headings and ID
+    format in |:StrapsGoalStatus|.
 
-    Creation starts no run. Save an edit and check the session for the diff.
-    The command provides a template. It neither verifies completion nor
-    requests further turns.
+    Read the review result after the agent's answer. Before reporting
+    success, Exoskeleton checks the visible, complete answer against the
+    original outcome and project. Changes to the title or project cannot
+    replace either one. Each attempt checks the current requirements,
+    checks and declared sources. An incomplete specification goes back to
+    the agent for correction.
+
+    The reviewer can request up to two commands per attempt. Inspect the
+    expanded command and timeout before approving each one. The prompt
+    defaults to cancellation. An execution grant cannot skip it. The bash
+    guards still apply. A command can change files or contact the network.
+    Refusing a later request leaves earlier command effects in place.
+
+    For the outcome and each requirement ID, the reviewer must quote fresh
+    evidence and explain how it supports the claim. Exoskeleton rejects
+    rewritten or incomplete streams and stream errors. Inspect the command
+    output in the disclosure preview. The transcript records the review
+    summary without the individual quotes. A reviewer can misread evidence.
+    Tests with simulated responses do not verify live provider behavior.
+
+    Exoskeleton sends feedback to the agent for up to `goal_continuations`
+    further attempts in the same run. Each attempt discards the previous
+    attempt's evidence. Refusal, review failure, a blocker, invalid progress,
+    context rollover or an exhausted limit leaves the goal unverified.
+    Use |:StrapsStop| to cancel. Reopening with |:StrapsCollabOpen| or
+    saving later does not resume review. Ordinary save notices and manual
+    assessments keep their own rules.
 
                                                           *:StrapsGoalStatus*
 :StrapsGoalStatus
@@ -303,9 +335,9 @@ collab_goal_status {bufnr?, name?, dir?}
     collaboration root. Read a loaded buffer or read disk without loading
     a buffer. Status leaves the notice baseline unchanged. Capability "read".
     To read sources, goal tools require the session to advertise the default
-    read_file tool and permit each read through its guards. Contextual mode
-    disables these source reads. The human command |:StrapsGoalStatus| reads
-    source files from disk without invoking Straps tools.
+    read_file tool and permit each read through its guards. The human
+    command |:StrapsGoalStatus| reads source files from disk without
+    invoking Straps tools.
 
                                                     *tool.collab_goal_review*
 collab_goal_review {id, bufnr?, name?, dir?}
@@ -333,7 +365,7 @@ collab_goal_challenge {id, claim, bufnr?, name?, dir?}
         collab_goal_challenge {name = 'goal', id = 'R1',
           claim = 'Late callbacks leave history unchanged.'}
 <
-    Use a parentless session outside contextual mode.
+    Use a parentless session.
     Use Straps with straps.model_request.prepare and net permission. The
     tool runs no command and needs no command permissions. It uses the
     source permissions and revision rules of |tool.collab_goal_status|.
@@ -363,8 +395,8 @@ collab_goal_check {id, command, bufnr?, name?, dir?, timeout_ms?}
     Check the path in the command. If cd fails, bash exits with 125 before
     running your command. O1 includes the prefix.
     The tool requires Straps with pipeline.observe_command, capability
-    "exec" and permission for the default bash tool. Contextual authorization
-    disables this operation. Example from the Exoskeleton checkout: >
+    "exec" and permission for the default bash tool. Example from the
+    Exoskeleton checkout: >
         collab_goal_check {name = 'goal', id = 'R1',
           command = 'nix develop --no-write-lock-file -c busted --filter=GoalReview tests/collab_spec.lua'}
 <
@@ -382,8 +414,8 @@ collab_goal_check {id, command, bufnr?, name?, dir?, timeout_ms?}
 
                                                     *tool.collab_goal_assess*
 collab_goal_assess {id, command, bufnr?, name?, dir?, timeout_ms?}
-    Use the arguments from |tool.collab_goal_check| in a parentless session
-    outside contextual mode. Use Straps with straps.model_request.prepare,
+    Use the arguments from |tool.collab_goal_check| in a parentless session.
+    Use Straps with straps.model_request.prepare,
     pipeline.assessment_guard and pipeline.assess_check. The tool requires
     net permission. Each run requires check and bash permissions for a new
     command. timeout_ms applies to the command. Refusing disclosure cannot
@@ -418,6 +450,13 @@ collab_goal_assess {id, command, bufnr?, name?, dir?, timeout_ms?}
     Supported results and assessment errors leave the allowance unchanged.
     The advice grants no permissions and triggers no command or restart.
     The agent can stop before acting on it.
+
+                                                    *tool.collab_goal_finish*
+collab_goal_finish {bufnr, claim}
+    Internal permission check for |:StrapsGoal|. Capability "net". A
+    permission classifier can see the notebook buffer number and the
+    agent's final answer before you approve disclosure. See
+    |straps-collab-data| for the separate reviewer requests.
                                                            *tool.collab_read*
 collab_read {bufnr?, name?, dir?}
     Return the live buffer content with line numbers, including unsaved
@@ -540,16 +579,22 @@ prompts. Existing sessions keep the system prompt stored in their transcript.
 ==============================================================================
 9. CONFIGURATION                *straps-collab-config* *straps-collab-options*
 
-|tool.collab_goal_assess| and |tool.collab_goal_challenge| share the
-`assessment` settings and follow the session provider by default. Set
+Set `goal_continuations` to an integer from 0 to 9007199254740991.
+The default is 2. Use 0 to
+review the first answer without requesting another attempt. The setting
+leaves manual assessment advice unchanged.
+
+|:StrapsGoal|, |tool.collab_goal_assess| and |tool.collab_goal_challenge|
+share the `assessment` settings and follow the session provider by default. Set
 `assessment.provider` to `openai`, `anthropic` or `llamacpp` to use that
 provider across sessions. Tool arguments cannot override the selection.
-If the reviewer is unavailable, neither tool tries another provider.
+If the reviewer is unavailable, Exoskeleton tries no other provider.
 
 Each setup() call that supplies `assessment` replaces the previous settings.
 Include `provider` each time to keep an override. Omitted settings revert to
 these defaults: >lua
     require('straps_collab').setup({
+      goal_continuations = 2,
       assessment = {
         openai = { model = 'gpt-6.1-sol', effort = 'low' },
         anthropic = { model = 'claude-haiku-4-5-20251001' },
@@ -600,9 +645,16 @@ source fields. Notebook diffs, claims and command output can reveal paths
 or file contents. The session's provider can receive the claim and the
 reviewer's proposal or reason, and command output in assessment citations
 and reasons.
-Each save also starts a
-run in each idle subscribed session (|straps-collab-hooks|). Usage charges
-may apply; that run uses the session's provider tokens.
+
+|:StrapsGoal| asks you to approve each reviewer request, separate from
+|tool.collab_goal_finish| and command permissions. Check the destination,
+project path, outcome, scope, requirements, checks, revisions, final claim
+and any command observations for secrets. Review feedback can quote output
+back to the session provider. Each request can incur charges.
+
+A save can also start a run in an idle subscribed session
+(|straps-collab-hooks|). Usage charges may apply. The run uses the
+session's provider tokens.
 
 ==============================================================================
 11. HEALTH CHECK                                        *straps-collab-health*

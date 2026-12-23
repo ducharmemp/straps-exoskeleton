@@ -81,8 +81,12 @@ local function parse(lines)
   return goal
 end
 
-function M.authorize(lines, selected, authorize)
+function M.authorize(lines, selected, authorize, outcome, project)
   local goal = parse(lines)
+  if outcome then
+    assert(goal.title == outcome and goal.root == project and project and vim.uv.fs_realpath(project) == project,
+      'goal outcome or project changed')
+  end
   if not goal.root or #goal.errors > 0 then return end
   local seen = {}
   for _, row in ipairs(goal.order) do
@@ -130,6 +134,18 @@ local function assess(lines, selected, read)
     end
   end
   return goal
+end
+
+function M.snapshot(lines, read)
+  local goal = assess(lines, nil, read)
+  local result = { title = goal.title, project = goal.root, scope = goal.scope, requirements = {}, incomplete = goal.errors[1] }
+  if #goal.order == 0 then result.incomplete = result.incomplete or 'add requirements and checks' end
+  for _, row in ipairs(goal.order) do
+    if row.unavailable then error('collab_goal_finish: ' .. row.id .. ': sources unavailable: ' .. row.unavailable, 0) end
+    if not row.current then result.incomplete = result.incomplete or 'incomplete requirement or check for ' .. row.id end
+    table.insert(result.requirements, { id = row.id, requirement = row.requirement, check = row.check, revision = row.current })
+  end
+  return result
 end
 
 function M.review_packet(lines, id, read)

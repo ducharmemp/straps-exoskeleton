@@ -27,6 +27,7 @@ tool.collab_edit	straps-collab.txt	/*tool.collab_edit*
 tool.collab_goal_assess	straps-collab.txt	/*tool.collab_goal_assess*
 tool.collab_goal_challenge	straps-collab.txt	/*tool.collab_goal_challenge*
 tool.collab_goal_check	straps-collab.txt	/*tool.collab_goal_check*
+tool.collab_goal_finish	straps-collab.txt	/*tool.collab_goal_finish*
 tool.collab_goal_review	straps-collab.txt	/*tool.collab_goal_review*
 tool.collab_goal_status	straps-collab.txt	/*tool.collab_goal_status*
 tool.collab_list	straps-collab.txt	/*tool.collab_list*

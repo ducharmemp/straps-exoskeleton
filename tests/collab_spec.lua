@@ -12,7 +12,7 @@ local function drain()
 end
 
 local reg, tmp, original_stdpath, initial_buffers, original_notify, errors, levels, original_ui
-local original_loop, original_state
+local original_loop, original_state, original_steering, original_pipeline
 local function run_started(b)
   vim.api.nvim_exec_autocmds('User', { pattern = 'StrapsRunStart', data = { bufnr = b } })
 end
@@ -65,6 +65,9 @@ before_each(function()
   vim.notify = function(text, level) errors[#errors + 1] = text; levels[#errors] = level end
   original_ui = package.loaded['straps.ui']
   original_loop, original_state = package.loaded['straps.loop'], package.loaded['straps.state']
+  original_steering, original_pipeline = package.loaded['straps.steering'], package.loaded['straps.pipeline']
+  package.loaded['straps.steering'] = { goal_ready = function() return true end, start_goal = function() return true end }
+  package.loaded['straps.pipeline'] = { strict_observation = true }
   package.loaded['straps.loop'] = { running = function() return true end }
   package.loaded['straps.state'] = { last_user_text = function() return '' end }
   initial_buffers = {}
@@ -83,6 +86,7 @@ after_each(function()
   vim.notify = original_notify
   package.loaded['straps.ui'] = original_ui
   package.loaded['straps.loop'], package.loaded['straps.state'] = original_loop, original_state
+  package.loaded['straps.steering'], package.loaded['straps.pipeline'] = original_steering, original_pipeline
   vim.fn.delete(tmp, 'rf')
 end)
 

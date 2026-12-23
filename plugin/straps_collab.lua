@@ -30,16 +30,36 @@ local function window_showing(buf)
   end
 end
 
+local function goal_ready(target)
+  local loaded, steering = pcall(require, 'straps.steering')
+  local available, pipeline = pcall(require, 'straps.pipeline')
+  if not loaded or type(steering.goal_ready) ~= 'function' or type(steering.start_goal) ~= 'function'
+    or not available or pipeline.strict_observation ~= true then
+    error('update Straps to a version with goal steering and strict command observations', 0)
+  end
+  local ready, reason = steering.goal_ready(target)
+  if not ready then error(reason, 0) end
+  return steering
+end
 local function create(input)
   local target = session_buffer()
   if not target then return end
   local ok, err = pcall(function()
-    require('straps_collab').register()
+    local steering = input.outcome and goal_ready(target)
+    local plugin = require('straps_collab').register()
     local result = in_scope(target, require('straps_collab.collab').start,
       input, { bufnr = target })
     assert(vim.api.nvim_buf_is_valid(result.bufnr), 'start did not return a valid buffer')
     vim.cmd('vsplit')
     vim.api.nvim_win_set_buf(0, result.bufnr)
+    if steering then
+      local name = vim.fn.fnamemodify(result.path, ':t:r')
+      local text = ('Work on this outcome: %s\nUse collaboration notebook %s (bufnr %d). '):format(input.outcome, name, result.bufnr)
+        .. 'Derive measurable requirements and checks. Resolve ambiguities with the user. Obey existing permissions.'
+      local review = require('straps_collab.lifecycle').new(result.bufnr, input.outcome, result.project)
+      local started, reason = steering.start_goal(target, text, review, plugin.goal_continuations())
+      if not started then error(reason, 0) end
+    end
   end)
   if not ok then report(err) end
 end
@@ -49,8 +69,8 @@ vim.api.nvim_create_user_command('StrapsCollab', function(opts)
 end, { nargs = '?', desc = 'Create a straps collaboration notebook and subscribe this session' })
 
 vim.api.nvim_create_user_command('StrapsGoal', function(opts)
-  create({ name = 'goal', outcome = opts.args })
-end, { nargs = '*', desc = 'Create a shared specification for a one-line outcome' })
+  create({ name = 'goal', outcome = vim.trim(opts.args) })
+end, { nargs = '*', desc = 'Start work on a one-line outcome with a shared specification' })
 
 vim.api.nvim_create_user_command('StrapsGoalStatus', function()
   local ok, result = pcall(require('straps_collab.collab').goal_status, { bufnr = vim.api.nvim_get_current_buf() })

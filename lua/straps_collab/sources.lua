@@ -57,7 +57,6 @@ local function session_reader(ctx)
     check(ctx.bufnr == buf and ctx.cancelled == cancel and type(buf) == 'number' and buf > 0 and vim.api.nvim_buf_is_loaded(buf),
       'session changed')
     check(not cancel or not cancel(), 'cancelled')
-    check(not reg.authorization_active(), 'unavailable under contextual authorization')
     local filter = vim.b[buf].straps_tool_filter
     check(type(filter) ~= 'table' or #filter == 0 or vim.tbl_contains(filter, 'read_file'), 'session does not offer read_file')
     check(reg.is_default('tool.read_file'), 'requires the default read_file')
@@ -119,7 +118,23 @@ function M.reader(ctx)
     end
     authorized[path] = true
   end
-  return digest, function() sealed = true end, authorize
+  local function snapshot_reader()
+    local recorded = {}
+    local function capture(root, relative)
+      local path = source_path(root, relative)
+      local hash = digest(root, relative)
+      check(not recorded[path] or recorded[path] == hash, 'source changed during review')
+      recorded[path] = hash
+      return hash
+    end
+    local function verify()
+      for path, hash in pairs(recorded) do
+        check(vim.fn.sha256(disk_bytes(path)) == hash, 'source changed during review')
+      end
+    end
+    return capture, verify
+  end
+  return digest, function() sealed = true end, authorize, snapshot_reader
 end
 
 return M

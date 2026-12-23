@@ -6,6 +6,7 @@ local defaults = {
   llamacpp = {},
 }
 local assessment = defaults
+local continuations = 2
 local efforts = { off = true, low = true, medium = true, high = true }
 
 local function configure(options)
@@ -36,6 +37,9 @@ function M.assessment_options(bufnr)
   return { provider = name, model = options.model, effort = options.effort ~= 'off' and options.effort or nil }
 end
 
+function M.goal_continuations()
+  return continuations
+end
 function M.register()
   require('straps_collab.collab').register()
   return M
@@ -46,6 +50,9 @@ function M.setup(opts)
   for key, value in pairs(opts or {}) do
     if key == 'assessment' then
       assessment = configure(value)
+    elseif key == 'goal_continuations' then
+      assert(type(value) == 'number' and value >= 0 and value <= 9007199254740991 and value % 1 == 0, 'straps_collab: goal_continuations must be a nonnegative integer')
+      continuations = value
     else
       vim.notify('straps_collab: unknown option ' .. tostring(key), vim.log.levels.WARN)
     end

@@ -96,10 +96,8 @@ local function load_buf(path)
   return buf
 end
 
-local function template(name, outcome)
+local function template(name, outcome, root)
   if outcome then
-    local root = assert(vim.uv.fs_realpath(vim.fn.getcwd(-1, -1)), 'cannot resolve project directory')
-    assert(not root:find('%c'), 'invalid project directory')
     return {
       '#+TITLE: ' .. outcome, '#+PROJECT: ' .. root, '', '* Scope and exclusions', '', '* Requirements', '- R1: ', '', '* Checks',
       '- R1: ', '', '* Sources', '', '* Tasks', '', '* Decisions and reasons', '', '* Open questions', '', '* Evidence references', '',
@@ -115,6 +113,11 @@ function M.open(input, unique)
   input = input or {}
   if input.outcome and (not input.outcome:find('%S') or input.outcome:find('[\r\n]')) then
     error('straps_collab: provide a nonempty one-line outcome', 0)
+  end
+  local project
+  if input.outcome then
+    project = assert(vim.uv.fs_realpath(vim.fn.getcwd(-1, -1)), 'cannot resolve project directory')
+    assert(not project:find('%c'), 'invalid project directory')
   end
   local name = filename(input.name)
   local dir = directory(input.dir, true)
@@ -151,10 +154,10 @@ function M.open(input, unique)
   end
   local buf = load_buf(path)
   if created then
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, template(name:sub(1, -5), input.outcome))
+    vim.api.nvim_buf_set_lines(buf, 0, -1, false, template(name:sub(1, -5), input.outcome, project))
     vim.api.nvim_buf_call(buf, function() vim.cmd('silent noautocmd write') end)
   end
-  return { path = path, created = created, bufnr = buf }
+  return { path = path, created = created, bufnr = buf, project = project }
 end
 
 local function scoped(target, fn)
@@ -511,13 +514,27 @@ end
 
 local source_reader = {}
 
-local function prepared_reader(input, ctx, id, tool)
-  local read, seal, authorize = require('straps_collab.sources').reader(ctx)
-  require('straps_collab.goal').authorize(goal_lines(input, tool), id, authorize)
+local function prepared_reader(input, ctx, id, tool, outcome, project)
+  local read, seal, authorize, snapshot_reader = require('straps_collab.sources').reader(ctx)
+  require('straps_collab.goal').authorize(goal_lines(input, tool), id, authorize, outcome, project)
   seal()
-  return read
+  return read, snapshot_reader
 end
 
+function M.goal_snapshot(bufnr, ctx, outcome, project)
+  local input = { bufnr = bufnr }
+  local _, snapshot_reader = prepared_reader(input, ctx or {}, nil, 'collab_goal_finish', outcome, project)
+  return function()
+    local tick = vim.api.nvim_buf_get_changedtick(bufnr)
+    local read, verify = snapshot_reader()
+    local lines = goal_lines(input, 'collab_goal_finish')
+    local snapshot = require('straps_collab.goal').snapshot(lines, read)
+    verify()
+    assert(vim.api.nvim_buf_get_changedtick(bufnr) == tick and vim.deep_equal(lines, goal_lines(input, 'collab_goal_finish')),
+      'goal changed during source review')
+    return snapshot
+  end
+end
 function M.goal_status(input, ctx)
   local read = ctx and prepared_reader(input, ctx, nil, 'collab_goal_status')
   return require('straps_collab.goal').status(goal_lines(input, 'collab_goal_status'), read)
@@ -738,6 +755,9 @@ end
   checkable.properties.command = { type = 'string', description = 'Shell command to run with bash -lc.' }
   checkable.properties.timeout_ms = { type = 'integer', minimum = 1 }
   checkable.required = { 'id', 'command' }
+  local finish = { type = 'object', required = { 'bufnr', 'claim' }, properties = {
+    bufnr = { type = 'integer' }, claim = { type = 'string' },
+  } }
   local subscribable = vim.deepcopy(readable)
   subscribable.properties.path = { type = 'string', description = 'Deprecated: absolute notebook file path, kept for compatibility. Prefer bufnr or name.' }
   local editable = vim.deepcopy(readable)
@@ -763,12 +783,14 @@ end
       "return function(input, ctx) return require('straps_collab.collab').goal_status(input, ctx or {}) end", 'read' },
     { 'collab_goal_review', 'Return JSON for one requirement by id and notebook bufnr or name. Read its declared sources and include matching references and counts of stale and unstamped references. No verdict.', reviewable,
       "return function(input, ctx) return require('straps_collab.collab').goal_review(input, ctx) end", 'read' },
-    { 'collab_goal_challenge', 'Ask the configured reviewer for one counterexample to a completion claim after disclosure approval. Use a parentless session outside contextual mode. Returns an untested scenario and falsifier or no_candidate with a reason. Runs no command. Neither result establishes completion.', challengeable,
+    { 'collab_goal_challenge', 'Ask the configured reviewer for one counterexample to a completion claim after disclosure approval. Use a parentless session. Returns an untested scenario and falsifier or no_candidate with a reason. Runs no command. Neither result establishes completion.', challengeable,
       "return function(input, ctx) return require('straps_collab.challenge').run(input, ctx) end", 'net' },
     { 'collab_goal_check', 'Run an explicit command in the goal project through the Straps bash gate for one requirement by id and notebook bufnr or name. Return review JSON with O1 command, exit and guarded streams. No verdict.', checkable,
       require('straps_collab.assessment').check_source, 'exec' },
-    { 'collab_goal_assess', 'Run one authorized command for a requirement and ask the configured reviewer to assess its guarded output after human disclosure approval. Use a parentless session outside contextual mode. Returns an advisory verdict, reason and citations. Unresolved results include follow_up: one request per run across goals, including captured results, then blocker reports. The command may run even if review fails.', checkable,
+    { 'collab_goal_assess', 'Run one authorized command for a requirement and ask the configured reviewer to assess its guarded output after human disclosure approval. Use a parentless session. Returns an advisory verdict, reason and citations. Unresolved results include follow_up: one request per run across goals, including captured results, then blocker reports. The command may run even if review fails.', checkable,
       require('straps_collab.assessment').source, 'net' },
+    { 'collab_goal_finish', 'Internal use only. Straps requests a completion review for an active goal.', finish,
+      require('straps_collab.lifecycle').source, 'net' },
     { 'collab_edit', 'Replace exact text in a collaboration notebook through its live Neovim buffer (bufnr or name, never a path), as one undoable step, then save. Errors if old_string is missing, or matches more than once without replace_all. The result carries a diff of changes you had not seen that this write also saved, when this session is subscribed.', editable,
       "return function(input, ctx) return require('straps_collab.collab').edit(input, ctx) end", 'edit' },
     { 'collab_patch', 'Apply 1-based inclusive line hunks to a collaboration notebook through its live Neovim buffer (bufnr or name, never a path), as one undoable step, then save. Line numbers come from collab_read. The result carries a diff of changes you had not seen that this write also saved, when this session is subscribed.', patchable,
