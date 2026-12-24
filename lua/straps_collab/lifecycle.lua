@@ -35,8 +35,8 @@ end
 local function evaluate(input, ctx, goal, validate)
   local model = require('straps.model_request')
   local decision = require('straps_collab.decision')
-  local function options() return require('straps_collab').assessment_options(ctx.bufnr) end
-  local first = model.prepare(ctx, options)
+  local prepare = require('straps_collab').prepare_assessment
+  local first = prepare(model, ctx)
   local function current()
     if not first.current() then return false, 'goal reviewer changed' end
     return validate()
@@ -44,7 +44,7 @@ local function evaluate(input, ctx, goal, validate)
   local data = { goal = goal, claim = input.claim, observations = {} }
   for attempt = 1, 3 do
     assert(current())
-    local route = attempt == 1 and first or model.prepare(ctx, options)
+    local route = attempt == 1 and first or prepare(model, ctx)
     local raw = route.request(decision.instructions, vim.json.encode(data), current)
     assert(current())
     local result = decision.parse(raw, goal, data.observations)
@@ -108,7 +108,8 @@ function M.new(buf, outcome, project)
     pending[inner] = nil
     local result, accepted, withheld = reg.after_guards(name, args, tostring(raw), ok, inner)
     assert(not withheld and result == raw, 'goal review withheld or changed')
-    assert(ok and accepted, 'goal review failed')
+    if not ok then error(result, 0) end
+    assert(accepted, 'goal review failed')
     assert(validate())
     return vim.json.decode(result)
   end

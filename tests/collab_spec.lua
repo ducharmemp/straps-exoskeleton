@@ -720,7 +720,10 @@ describe('collaboration behavior', function()
   end)
   it('creates a subscribed StrapsGoal specification without treating the outcome as a path', function()
     dofile('plugin/straps_collab.lua')
-    local ctx = target()
+    local ctx, plugin = target(), require('straps_collab')
+    local options = plugin.assessment_options
+    finally(function() plugin.assessment_options = options end)
+    plugin.assessment_options = function() return { provider = 'openai', model = 'reviewer' } end
     vim.api.nvim_set_current_buf(ctx.bufnr)
     vim.cmd('StrapsGoal Keep a/b intact')
     local path = tmp .. '/straps/collab/goal.org'

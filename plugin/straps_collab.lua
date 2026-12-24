@@ -47,6 +47,7 @@ local function create(input)
   local ok, err = pcall(function()
     local steering = input.outcome and goal_ready(target)
     local plugin = require('straps_collab').register()
+    if steering and input.outcome ~= '' then plugin.assessment_options(target) end
     local result = in_scope(target, require('straps_collab.collab').start,
       input, { bufnr = target })
     assert(vim.api.nvim_buf_is_valid(result.bufnr), 'start did not return a valid buffer')

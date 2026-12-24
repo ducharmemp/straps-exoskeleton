@@ -71,7 +71,7 @@ function M.run(input, ctx)
     return true
   end)
   require_valid(validate())
-  route = reviewer.prepare(ctx, function() return require('straps_collab').assessment_options(ctx.bufnr) end)
+  route = require('straps_collab').prepare_assessment(reviewer, ctx)
   require_valid(validate())
   local packet = vim.json.decode(pipeline.assess_check(args, inner, M.check_source, M.source, validate))
   require_valid(validate())

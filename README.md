@@ -48,6 +48,8 @@ A new notebook opens in a split and the session subscribes to its saves. Write i
 
 ## Run a goal
 
+[Configure a reviewer model](#configuration) before starting a goal. Exoskeleton has no default reviewer model, and `:StrapsGoal` refuses to start without one.
+
 **`:StrapsGoal` starts work when you create the notebook.** Use `:StrapsCollab` to open a notebook without starting a run. Saving changes can start a run. From an idle top-level session with no draft or queued messages, run:
 
 ```vim
@@ -88,7 +90,9 @@ lazy.nvim:
   lazy = false,
   dependencies = { 'ducharmemp/straps' },
   main = 'straps_collab',
-  opts = {},
+  opts = {
+    assessment = { anthropic = { model = 'session' }, openai = { model = 'session' }, llamacpp = { model = 'session' } },
+  },
 }
 ```
 
@@ -102,7 +106,9 @@ vim.pack.add({
   'https://github.com/ducharmemp/straps-exoskeleton',
 })
 require('straps').setup()
-require('straps_collab').setup()
+require('straps_collab').setup({
+  assessment = { anthropic = { model = 'session' }, openai = { model = 'session' }, llamacpp = { model = 'session' } },
+})
 ```
 
 Nixvim flake inputs:
@@ -124,14 +130,19 @@ Nixvim configuration:
   ];
   plugins.straps.enable = true;
   plugins.straps-exoskeleton.enable = true;
+  extraConfigLua = lib.mkAfter ''
+    require('straps_collab').setup({
+      assessment = { anthropic = { model = 'session' }, openai = { model = 'session' }, llamacpp = { model = 'session' } },
+    })
+  '';
 }
 ```
 
-The Nixvim module calls `require('straps_collab').register()` after Straps' setup. Omit the manual `setup()` call to use the defaults.
+The Nixvim module calls `require('straps_collab').register()` after Straps' setup. Notebooks work without the `setup()` call. Goals and assessments need it, because it sets the reviewer models.
 
 ## Configuration
 
-`:StrapsGoal`, `collab_goal_assess` and `collab_goal_challenge` share the `assessment` settings. The reviewer follows the session provider by default. It uses `gpt-6.1-sol` at low effort for OpenAI, `claude-haiku-4-5-20251001` for Anthropic and Straps' selected model for llama.cpp. Exoskeleton tries no other provider if the reviewer is unavailable.
+`:StrapsGoal`, `collab_goal_assess` and `collab_goal_challenge` share the `assessment` settings. The reviewer follows the session provider by default. Set the provider's `model` to a model ID or `'session'` to use Straps' model selection for that provider. OpenAI defaults to low effort. Exoskeleton tries no other provider if the reviewer is unavailable.
 
 To use llama.cpp for review in every session, configure `straps_collab` after Straps setup. Replace `my-local-model` with your server's model ID. Set `goal_continuations` to a nonnegative integer. Use `0` to keep the first review and disable further attempts.
 
@@ -149,7 +160,7 @@ Set `assessment.openai.model`, `assessment.anthropic.model` or `assessment.llama
 
 ## Documentation
 
-`:help straps-exoskeleton` covers commands, tools, save notifications and the Nix package outputs. `:checkhealth straps_collab` checks registration.
+`:help straps-exoskeleton` covers commands, tools, save notifications and the Nix package outputs. `:checkhealth straps_collab` checks registration and the reviewer model.
 
 The Nix packages, the overlay attribute and the Nixvim module use the project name, straps-exoskeleton. The Lua module `straps_collab`, the commands `:StrapsCollab` and `:StrapsCollabOpen`, and the help file `straps-collab.txt` keep an older name.
 

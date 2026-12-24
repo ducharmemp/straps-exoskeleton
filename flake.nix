@@ -25,7 +25,7 @@
       mkTrynix = pkgs: pkgs.wrapNeovimUnstable pkgs.neovim-unwrapped {
         plugins = [ strapsFlake.packages.${pkgs.stdenv.hostPlatform.system}.default (mkPlugin pkgs) ];
         waylandSupport = false;
-        luaRcContent = ''require("straps").setup({}) require("straps_collab").register()'';
+        luaRcContent = ''require("straps").setup({}) require("straps_collab").setup({ assessment = { anthropic = { model = "session" }, openai = { model = "session" }, llamacpp = { model = "session" } } })'';
         wrapperArgs = [ "--prefix" "PATH" ":" (nixpkgs.lib.makeBinPath [ pkgs.curl pkgs.ripgrep ]) ];
       };
     in

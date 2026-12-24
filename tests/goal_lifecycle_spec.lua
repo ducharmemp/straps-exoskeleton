@@ -33,7 +33,7 @@ describe('goal completion', function()
   local ready, start = steering.goal_ready, steering.start_goal
   dofile('plugin/straps_collab.lua')
   reg.define({ name = 'hook.guard.goal_finish_test', kind = 'hook', source = [[return function(op, name)
-    if op == 'after' and name == 'collab_goal_finish' and _G.goal_after_finish then _G.goal_after_finish() end
+    if op == 'after' and name == 'collab_goal_finish' and _G.goal_after_finish then return _G.goal_after_finish() end
     if op == 'after' and name == 'read_file' and _G.goal_read_guard then _G.goal_read_guard() end
     if op == 'after' and name == 'bash' and _G.goal_finish_guard then return _G.goal_finish_guard() end
   end]] })
@@ -78,6 +78,7 @@ describe('goal completion', function()
       vim.api.nvim_buf_set_lines(notebook, 9, 10, false, { '- R2: Compare another label' })
     end
     before_each(function()
+      plugin.setup({ assessment = { openai = { model = 'openai-reviewer' }, anthropic = { model = 'anthropic-reviewer' } } })
       tmp = vim.fn.tempname()
       vim.fn.stdpath = function(kind) return kind == 'data' and tmp or stdpath(kind) end
       ctx = { bufnr = require('straps.state').new_session(), cancelled = function() return false end, on_cancel = function() end }
@@ -132,6 +133,7 @@ describe('goal completion', function()
       attention.prompt, vim.fn.confirm, reg.call, transport.system = prompt, confirm, call, send
       vim.system, vim.fn.stdpath, vim.notify = system, stdpath, notify
       steering.goal_ready, steering.start_goal = ready, start
+      _G.goal_after_finish = nil
       _G.goal_finish_confirm = nil
       plugin.setup({ goal_continuations = 2 })
       for _, buf in ipairs(vim.api.nvim_list_bufs()) do
@@ -172,6 +174,37 @@ describe('goal completion', function()
     it('returns an empty specification for correction', function()
       vim.api.nvim_buf_set_lines(notebook, 2, -1, false, {})
       check(run().status == 'continue' and #requests == 0)
+    end)
+    it('refuses a goal without a reviewer model before creating a notebook or starting a run', function()
+      plugin.setup({ assessment = {} })
+      local before, started, messages = #vim.api.nvim_list_bufs(), false, {}
+      steering.start_goal = function() started = true end
+      vim.notify = function(message) messages[#messages + 1] = message end
+      vim.api.nvim_set_current_buf(ctx.bufnr)
+      vim.cmd('StrapsGoal ' .. outcome)
+      check(messages[1] == "straps_collab: set assessment.openai.model to a model ID or 'session'")
+      check(not started and #vim.api.nvim_list_bufs() == before)
+    end)
+    it('continues after reviewer feedback without another submission', function()
+      table.insert(replies, 1, '{"status":"continue","reason":"Add a label"}')
+      local turns, dispatch = {}, reg.call
+      reg.call = function(name, ...)
+        if name ~= 'fn.provider' then return dispatch(name, ...) end
+        local req, context = ...
+        if context.context_prepare then return { model_entry = { input_limit = 200000 }, body = {} } end
+        turns[#turns + 1] = vim.deepcopy(req.messages)
+        local text = #turns == 1 and claim or 'Added the label'
+        return { complete = true, stop_reason = 'end_turn', content = { { type = 'text', text = text } } }
+      end
+      check(steering.start_goal(ctx.bufnr, outcome, review, 1) == true)
+      check(vim.wait(5000, function() return not require('straps.loop').running(ctx.bufnr) end, 5))
+      check(#turns == 2)
+      check(#turns[2] == #turns[1] + 2)
+      local notice = turns[2][#turns[2]].content[1].text
+      check(vim.startswith(notice, '[straps] goal review'))
+      check(notice:find('Add a label', 1, true) ~= nil)
+      check(vim.json.decode(requests[2]).claim == 'Added the label')
+      check(vim.b[ctx.bufnr].straps_run_reason == 'ok')
     end)
     it('starts and reviews a real goal run from the command', function()
       local worker, dispatch = 0, reg.call
@@ -245,21 +278,51 @@ describe('goal completion', function()
       approval = function(n) if n == 2 then reg.clear_grants(ctx.bufnr) end; return 2 end
       check(refused() and starts == 0 and #requests == 1)
     end)
-    it('stops before a rollover summary at the context threshold', function()
-      local calls, dispatch = 0, reg.call
-      reg.call = function(name, ...)
-        if name ~= 'fn.provider' then return dispatch(name, ...) end
-        local _, context = ...
-        calls = calls + 1
-        assert(context.context_prepare)
-        return { model_entry = { input_limit = 32 }, body = {} }
-      end
-      vim.api.nvim_set_current_buf(ctx.bufnr)
-      vim.cmd('StrapsGoal ' .. outcome)
-      check(vim.wait(5000, function() return not require('straps.loop').running(ctx.bufnr) end, 5))
-      check(calls == 1 and #requests == 0 and vim.b[ctx.bufnr].straps_run_reason == 'unverified')
-      check(table.concat(vim.api.nvim_buf_get_lines(ctx.bufnr, -6, -1, false), '\n'):find('context rollover required', 1, true) ~= nil)
-    end)
+    for _, status in ipairs({ 'supported', 'continue' }) do
+      it('keeps the goal and its remaining attempts through a context rollover until the review returns ' .. status, function()
+        local entry = require('straps.provider').model_entry('openai', 'gpt-5', require('straps').config)
+        local context, predecessor = entry.context, vim.api.nvim_buf_get_name(ctx.bufnr)
+        local worker, summaries, continued, dispatch = 0, 0, '', reg.call
+        entry.context = 2000
+        plugin.setup({ goal_continuations = 1 })
+        if status == 'continue' then replies = { '{"status":"continue","reason":"Add a label"}' } end
+        reg.call = function(name, ...)
+          if name ~= 'fn.provider' then return dispatch(name, ...) end
+          local req, context = ...
+          if context.context_prepare then
+            return { provider = 'openai', model = 'gpt-5', model_entry = { input_limit = 2000 },
+              body = { history = worker == 1 and summaries == 0 and string.rep('x', 4200) or '' } }
+          end
+          local text = claim
+          if context.context_summary then
+            summaries, text = summaries + 1, 'The report still needs a label'
+          else
+            worker = worker + 1
+            if worker == 2 then
+              continued = vim.json.encode(req.messages)
+              notebook = vim.fn.bufnr(tmp .. '/straps/collab/goal.org')
+              project = vim.uv.fs_realpath(vim.fn.getcwd(-1, -1))
+              spec()
+            end
+          end
+          return { complete = true, stop_reason = 'end_turn', content = { { type = 'text', text = text } } }
+        end
+        vim.api.nvim_set_current_buf(ctx.bufnr)
+        vim.cmd('StrapsGoal ' .. outcome)
+        local finished = vim.wait(5000, function() return not require('straps.loop').running(ctx.bufnr) end, 5)
+        entry.context = context
+        check(finished)
+        check(summaries == 1)
+        check(worker == 2)
+        check(vim.api.nvim_buf_get_name(ctx.bufnr) ~= predecessor)
+        check(continued:find('Work on this outcome: ' .. outcome, 1, true) ~= nil)
+        check(continued:find('The report still needs a label', 1, true) ~= nil)
+        check(#requests == (status == 'supported' and 2 or 1))
+        check(vim.b[ctx.bufnr].straps_run_reason == (status == 'supported' and 'ok' or 'unverified'))
+        local tail = table.concat(vim.api.nvim_buf_get_lines(ctx.bufnr, -6, -1, false), '\n')
+        check((tail:find('continuation limit reached: Add a label', 1, true) ~= nil) == (status == 'continue'))
+      end)
+    end
     it('denies a direct finish invocation', function()
       check(not pcall(reg.call, 'tool.collab_goal_finish', { bufnr = notebook, claim = claim }, ctx) and #requests == 0)
     end)
@@ -321,8 +384,18 @@ describe('goal completion', function()
     end)
     it('refuses a third command', function()
       replies = { request, (request:gsub('evidence', 'second')), (request:gsub('evidence', 'third')) }
-      check(refused() and starts == 2 and #requests == 3 and #prompts == 5)
+      local ok, err = pcall(run)
+      check(not ok and tostring(err):find('goal evidence request limit reached', 1, true) ~= nil)
+      check(starts == 2 and #requests == 3 and #prompts == 5)
     end)
+    for _, verdict in ipairs({ false, 'replacement' }) do
+      it('hides a guarded finish error for ' .. tostring(verdict), function()
+        replies = { request, (request:gsub('evidence', 'second')), (request:gsub('evidence', 'third')) }
+        _G.goal_after_finish = function() return verdict end
+        local ok, err = pcall(run)
+        check(not ok and tostring(err):match('goal review withheld or changed$') ~= nil)
+      end)
+    end
     for _, gate in ipairs({ 'collab_goal_finish', 'collab_goal_check', 'bash' }) do
       it('stops when the user denies ' .. gate, function()
         denied = gate

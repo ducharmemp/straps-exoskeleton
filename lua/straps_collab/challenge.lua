@@ -34,7 +34,7 @@ function M.run(input, ctx)
   local function validate()
     return review().revision == packet.revision, 'collab_goal_challenge: specification changed'
   end
-  local route = reviewer.prepare(ctx, function() return require('straps_collab').assessment_options(ctx.bufnr) end)
+  local route = require('straps_collab').prepare_assessment(reviewer, ctx)
   local data = { title = packet.title, scope = packet.scope, requirement = packet.requirement, check = packet.check, claim = args.claim }
   local result = M.parse(route.request(instructions, vim.json.encode(data), validate))
   result.id, result.revision, result.claim = packet.id, packet.revision, args.claim

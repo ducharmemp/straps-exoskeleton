@@ -161,6 +161,7 @@ describe('goal assessment', function()
     reg.define({ name = name, kind = kind, source = source, capability = kind == 'tool' and 'exec' or nil }, { scope = ctx.bufnr })
   end
   before_each(function()
+    plugin.setup({ assessment = { openai = { model = 'openai-reviewer' } } })
     tmp, stdpath, system = vim.fn.tempname(), vim.fn.stdpath, vim.system
     vim.fn.stdpath = function(kind) return kind == 'data' and tmp or stdpath(kind) end
     ctx = { bufnr = require('straps.state').new_session(), cancelled = function() return false end, on_cancel = function() end }
@@ -246,7 +247,7 @@ describe('goal assessment', function()
       check(result.id == 'R1' and result.claim == claim and result.revision == review(lines).revision)
       check(result.status == 'untested' and result.scenario == 'Exit 7' and result.falsifier == 'The report says zero')
       check(vim.deep_equal(sent[1], { title = 'Test', scope = 'one command\n', requirement = 'Report exit', check = 'Compare status', claim = claim }))
-      check(#requests == 1 and requests[1].body.model == 'gpt-6.1-sol' and requests[1].body.reasoning.effort == 'low')
+      check(#requests == 1 and requests[1].body.model == 'openai-reviewer' and requests[1].body.reasoning.effort == 'low')
       check(disclosures == 1 and #prompts == 0 and starts == 0)
       check(vim.deep_equal(lines, vim.api.nvim_buf_get_lines(args.bufnr, 0, -1, false)) and vim.bo[args.bufnr].modified)
     end)
@@ -409,15 +410,51 @@ describe('goal assessment', function()
     during = function() vim.fn.writefile({ 'response' }, path) end
     check(not pcall(run) and starts == 3 and #sent == 1 and vim.fn.readfile(path)[1] == 'response')
   end)
-  it('follows the session provider with register defaults', function()
+  it('requires the selected model before preparing a request or running a command', function()
+    local prepare, prepared = reviewer.prepare, false
+    for _, name in ipairs({ 'openai', 'anthropic', 'llamacpp' }) do
+      plugin.setup({ assessment = { provider = name } })
+      reviewer.prepare = function() prepared = true end
+      local ok, err = pcall(run)
+      reviewer.prepare = prepare
+      check(not ok and tostring(err):find('assessment.' .. name .. '.model', 1, true) and not prepared and starts == 0 and #requests == 0)
+    end
+  end)
+  it('names the provider when the session has no model for it', function()
+    plugin.setup({ assessment = { llamacpp = { model = 'session' } } })
+    vim.b[ctx.bufnr].straps_provider = 'llamacpp'
+    local ok, err = pcall(run)
+    check(not ok and tostring(err):find('the session has no llamacpp model; choose one with :StrapsModel', 1, true) and #requests == 0)
+    local function refusal()
+      local resolved, message = pcall(plugin.assessment_options, ctx.bufnr)
+      return not resolved and message
+    end
+    check(refusal() == 'straps_collab: the session has no llamacpp model; choose one with :StrapsModel')
+    vim.b[ctx.bufnr].straps_provider = 'bogus'
+    check(refusal() == 'straps_collab: ' .. require('straps.provider').unknown_provider_error('bogus'))
+    local provider = require('straps.provider')
+    local resolve = provider.resolve_provider
+    provider.resolve_provider = function() return nil, 'source', 'unreadable preference' end
+    local message = refusal()
+    provider.resolve_provider = resolve
+    check(message == 'straps_collab: unreadable preference')
+  end)
+  it('refuses a session model change during disclosure', function()
+    plugin.setup({ assessment = { llamacpp = { model = 'session' } } })
+    vim.b[ctx.bufnr].straps_provider, vim.b[ctx.bufnr].straps_llamacpp_model = 'llamacpp', 'first'
+    disclosure = function() vim.b[ctx.bufnr].straps_llamacpp_model = 'second' end
+    check(not pcall(run) and vim.b[ctx.bufnr].straps_llamacpp_model == 'second' and #requests == 0)
+  end)
+  it('follows the session provider with explicit model choices', function()
     run()
-    check(requests[1].body.model == 'gpt-6.1-sol' and requests[1].body.reasoning.effort == 'low')
+    check(requests[1].body.model == 'openai-reviewer' and requests[1].body.reasoning.effort == 'low')
     check(vim.tbl_contains(requests[1].argv, 'https://api.openai.com/v1/responses'))
-    plugin.setup({ assessment = { openai = { effort = 'off' } } })
-    check(plugin.assessment_options(ctx.bufnr).effort == nil)
+    plugin.setup({ assessment = { openai = { model = 'session', effort = 'off' }, anthropic = { model = 'anthropic-reviewer' },
+      llamacpp = { model = 'session' } } })
+    check(plugin.assessment_options(ctx.bufnr).effort == 'off')
     vim.b[ctx.bufnr].straps_provider = 'anthropic'
     run()
-    check(requests[2].body.model == 'claude-haiku-4-5-20251001')
+    check(requests[2].body.model == 'anthropic-reviewer')
     check(vim.tbl_contains(requests[2].argv, 'https://api.anthropic.com/v1/messages'))
     vim.b[ctx.bufnr].straps_provider, vim.b[ctx.bufnr].straps_llamacpp_model = 'llamacpp', 'local-model'
     run()
@@ -452,7 +489,7 @@ describe('goal assessment', function()
     disclosure = function() plugin.setup({ assessment = { openai = { model = 'new-model', effort = 'high' } } }); changed = true end
     check(not pcall(run) and changed and starts == 1 and #sent == 0)
     disclosure = nil
-    during = function() plugin.setup({ assessment = { provider = 'anthropic' } }) end
+    during = function() plugin.setup({ assessment = { provider = 'anthropic', anthropic = { model = 'other' } } }) end
     check(not pcall(run) and starts == 2 and #sent == 1 and requests[1].body.reasoning.effort == 'high')
   end)
   it('identifies the assessment when the notebook selector is missing', function()

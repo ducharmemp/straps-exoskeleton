@@ -20,5 +20,23 @@ it('health checks registration without creating notebooks', function()
   package.loaded['straps.registry'] = { get = function() return {} end }
   require('straps_collab.health').check()
   assert.is_truthy(table.concat(reports):find('ok:collaboration tools registered', 1, true))
+  local plugin = require('straps_collab')
+  local register = plugin.register
+  plugin.register = function() return plugin end
+  local function check(assessment)
+    plugin.setup({ assessment = assessment })
+    reports = {}
+    require('straps_collab.health').check()
+  end
+  check({ openai = { model = 'reviewer' }, anthropic = { model = 'session' } })
+  assert.is_true(vim.tbl_contains(reports, "info:anthropic reviewer model: the session's model"))
+  assert.is_true(vim.tbl_contains(reports, "info:reviewer provider: the session's provider"))
+  assert.is_true(vim.tbl_contains(reports, 'ok:openai reviewer model: reviewer'))
+  assert.is_true(vim.tbl_contains(reports, 'warn:assessment.llamacpp.model is unset; goal reviews are unavailable with llamacpp'))
+  check({ provider = 'openai', openai = { model = 'reviewer' } })
+  assert.is_true(vim.tbl_contains(reports, 'info:reviewer provider: openai'))
+  assert.is_nil(table.concat(reports):find('llamacpp', 1, true))
+  plugin.setup({ assessment = {} })
+  plugin.register = register
   package.loaded['straps.registry'], vim.health = saved, health
 end)

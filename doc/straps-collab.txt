@@ -63,8 +63,16 @@ straps-suite includes this extension as `extensions.exoskeleton`
 For a manual install, put Straps and straps-exoskeleton on 'runtimepath'.
 After Straps setup and before you create agent sessions, call: >lua
     require('straps').setup()
-    require('straps_collab').setup()
+    require('straps_collab').setup({
+      assessment = {
+        anthropic = { model = 'session' },
+        openai = { model = 'session' },
+        llamacpp = { model = 'session' },
+      },
+    })
 <
+Notebooks work without `assessment`. Goals and assessments need it, because
+there is no default reviewer model. The examples below use the same settings.
 setup(opts) calls register() and returns the module. The optional table
 accepts `assessment` and `goal_continuations` (|straps-collab-config|).
 Unknown top-level keys warn.
@@ -80,7 +88,13 @@ lazy.nvim: >lua
       lazy = false,
       dependencies = { 'ducharmemp/straps' },
       main = 'straps_collab',
-      opts = {},
+      opts = {
+        assessment = {
+          anthropic = { model = 'session' },
+          openai = { model = 'session' },
+          llamacpp = { model = 'session' },
+        },
+      },
     }
 <
 Keep your Straps spec with its setup() call; lazy.nvim runs it before this
@@ -92,8 +106,9 @@ vim.pack (requires Neovim 0.12): >lua
       'https://github.com/ducharmemp/straps-exoskeleton',
     })
     require('straps').setup()
-    require('straps_collab').setup()
 <
+Then call `require('straps_collab').setup()` with the settings shown above.
+
 Nix ~
 `nix build --no-link path:.` builds the Vim plugin package. The flake exports
 packages.<system>.default, packages.<system>.straps-exoskeleton,
@@ -125,9 +140,9 @@ your own flake input names in place of straps and straps-exoskeleton: >nix
 The flake exports nixvimModules.default and nixvimModules.straps-exoskeleton
 as aliases. The module installs the plugin and appends
 require('straps_collab').register() after the Straps setup code with
-lib.mkAfter. Omit the manual setup() call to use the defaults. Set
-plugins.straps-exoskeleton.package to use another build. The module has no
-settings option because register() takes no configuration. It does not
+lib.mkAfter. To set the reviewer models, add the setup() call shown above to
+`extraConfigLua` with lib.mkAfter; the module has no settings option. Set
+plugins.straps-exoskeleton.package to use another build. The module does not
 enable or configure Straps or orgmode.nvim.
 
 ==============================================================================
@@ -172,6 +187,8 @@ that Straps runs before each agent tool call (|straps-guards|).
     starting a run. The filename starts at goal.org and takes a numeric
     suffix on collision.
 
+    Set a reviewer model first (|straps-collab-config|); without one, the
+    command refuses to start.
     Use an idle parentless session with no unsent draft or queued messages.
     The command refuses sessions with readonly or allow restrictions.
     Straps must provide steering.goal_ready, steering.start_goal and
@@ -209,7 +226,8 @@ that Straps runs before each agent tool call (|straps-guards|).
     Exoskeleton sends feedback to the agent for up to `goal_continuations`
     further attempts in the same run. Each attempt discards the previous
     attempt's evidence. Refusal, review failure, a blocker, invalid progress,
-    context rollover or an exhausted limit leaves the goal unverified.
+    or an exhausted limit leaves the goal unverified. A successful context
+    rollover keeps the goal active with its remaining attempts.
     Use |:StrapsStop| to cancel. Reopening with |:StrapsCollabOpen| or
     saving later does not resume review. Ordinary save notices and manual
     assessments keep their own rules.
@@ -427,9 +445,10 @@ collab_goal_assess {id, command, bufnr?, name?, dir?, timeout_ms?}
     tools. See |straps-collab-config| for provider and model selection.
 
     Straps limits the request body to 32 KiB, the response stream to
-    256 KiB and transport time to 60 seconds. Each request asks for at most
-    1024 output tokens except on Codex, which omits the token cap. Local
-    limits cannot bound generation charges.
+    256 KiB and transport time to 60 seconds. Each request allows 1024
+    output tokens for the answer plus room for thinking; see
+    |straps-short-request|. Codex omits the token cap. Local limits cannot
+    bound generation charges.
 
     Compare the returned id and revision with |tool.collab_goal_status|.
     Read the reason and citations. For supported or contradicted, the tool
@@ -591,38 +610,41 @@ provider across sessions. Tool arguments cannot override the selection.
 If the reviewer is unavailable, Exoskeleton tries no other provider.
 
 Each setup() call that supplies `assessment` replaces the previous settings.
-Include `provider` each time to keep an override. Omitted settings revert to
-these defaults: >lua
+Include `provider` each time to keep an override. Exoskeleton has no default
+reviewer models. Set `model` for each provider you use for review. To use
+Straps' model selection for each provider, set `model` to `session`: >lua
     require('straps_collab').setup({
       goal_continuations = 2,
       assessment = {
-        openai = { model = 'gpt-6.1-sol', effort = 'low' },
-        anthropic = { model = 'claude-haiku-4-5-20251001' },
-        llamacpp = {},
+        openai = { model = 'session', effort = 'low' },
+        anthropic = { model = 'session' },
+        llamacpp = { model = 'session' },
       },
     })
 <
-Set each provider's `model` to any ID your account and endpoint support for
-these requests. The reviewer does not require a local catalog entry.
+To choose a separate reviewer, set `model` to an ID your account and endpoint
+support. The reviewer does not require a local catalog entry.
 Model IDs must be nonempty strings without whitespace or control characters.
 Use stock Straps providers and credentials. Check the destination and model
 in the disclosure prompt before you send evidence or a claim.
 
     openai      Use the default endpoint with an API key or a current Codex
                 login. Straps rejects expired Codex credentials without
-                refreshing them. Set `effort` to `low`, `medium` or `high`.
-                Use `off` to omit the effort field. Other providers reject
-                the `effort` setting.
+                refreshing them. Set `effort` to `low` (default),
+                `medium` or `high`. Use `off` to omit the effort field. Other
+                providers reject the `effort` setting.
     anthropic   Use an API key at https://api.anthropic.com.
-    llamacpp    Set `model` or let Straps resolve the llama.cpp model.
-                Configure `llamacpp_base_url` in Straps. Use HTTPS or HTTP
+    llamacpp    Configure `llamacpp_base_url` in Straps. Use HTTPS or HTTP
                 on `127.0.0.1`, `localhost` or `[::1]`. Without a key, the
                 request carries no authentication.
 
-Anthropic and llama.cpp must return one assistant text block with stop
-reason `end_turn` from /v1/messages. Straps rejects other response shapes.
+Anthropic and llama.cpp must return one assistant text block, optionally with
+thinking blocks, with stop reason `end_turn` from /v1/messages. Straps rejects
+other response shapes.
 Invalid assessment settings raise an error. Calling register() without
-setup() uses the defaults. Later register() calls keep your settings.
+setup() sets no reviewer model, so |:StrapsGoal|, |tool.collab_goal_assess|
+and |tool.collab_goal_challenge| refuse to start. Later register() calls keep
+your settings.
 
 ==============================================================================
 10. DATA AND PRIVACY              *straps-collab-data* *straps-collab-privacy*
@@ -660,7 +682,8 @@ session's provider tokens.
 11. HEALTH CHECK                                        *straps-collab-health*
 
 :checkhealth straps_collab reports whether Straps is on 'runtimepath' and
-whether the tools are registered, prints the notebook directory, and notes
-that orgmode.nvim is optional. It creates no notebooks.
+whether the tools are registered, prints the reviewer model of each provider
+and the notebook directory, and notes that orgmode.nvim is optional. It
+creates no notebooks.
 
  vim:tw=78:ts=8:ft=help:norl:

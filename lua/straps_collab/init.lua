@@ -1,8 +1,8 @@
 local M = {}
 
 local defaults = {
-  openai = { model = 'gpt-6.1-sol', effort = 'low' },
-  anthropic = { model = 'claude-haiku-4-5-20251001' },
+  openai = { effort = 'low' },
+  anthropic = {},
   llamacpp = {},
 }
 local assessment = defaults
@@ -32,9 +32,32 @@ local function configure(options)
 end
 
 function M.assessment_options(bufnr)
-  local name = assessment.provider or require('straps.provider').resolve_provider(bufnr, require('straps').config)
-  local options = assert(assessment[name], 'straps_collab: unknown assessment provider')
-  return { provider = name, model = options.model, effort = options.effort ~= 'off' and options.effort or nil }
+  local provider, config = require('straps.provider'), require('straps').config
+  local name, _, unresolved = assessment.provider, nil, nil
+  if not name then name, _, unresolved = provider.resolve_provider(bufnr, config) end
+  if not name then error('straps_collab: ' .. unresolved, 0) end
+  local options = assessment[name]
+  if not options then error('straps_collab: ' .. provider.unknown_provider_error(name), 0) end
+  local model = options.model
+  if not model then error("straps_collab: set assessment." .. name .. ".model to a model ID or 'session'", 0) end
+  if model == 'session' then
+    local err
+    model, err = provider.resolve_model(name, bufnr, config)
+    if not model then error('straps_collab: ' .. (err or 'the session has no ' .. name .. ' model; choose one with :StrapsModel'), 0) end
+  end
+  return { provider = name, model = model, effort = options.effort }
+end
+
+function M.reviewer_models()
+  local models = {}
+  for name in pairs(defaults) do models[name] = assessment[name].model end
+  return models, assessment.provider
+end
+
+function M.prepare_assessment(reviewer, ctx)
+  local function options() return M.assessment_options(ctx.bufnr) end
+  options()
+  return reviewer.prepare(ctx, options)
 end
 
 function M.goal_continuations()
