@@ -1,4 +1,4 @@
-local core = os.getenv('STRAPS_ROOT') or os.getenv('STRAPS_TEST_RTP')
+local notebooks = dofile('tests/notebooks.lua')
 local count = 0
 local function check(value)
   count = count + 1
@@ -117,9 +117,8 @@ describe('goal assessment', function()
       check(not pcall(review, spec(root, { '1' })))
     end)
   end)
-  if not core then pending('set STRAPS_ROOT for integration'); return end
-  vim.opt.rtp:prepend(core)
-  package.path = core .. '/lua/?.lua;' .. core .. '/lua/?/init.lua;' .. package.path
+  if not notebooks.is_ready then pending('set STRAPS_ROOT and STRAPS_ORG_ROOT for integration'); return end
+  notebooks.load()
   require('straps').setup({ render = false })
   local plugin = require('straps_collab').register()
   it('rejects malformed assessment settings', function()
@@ -164,6 +163,7 @@ describe('goal assessment', function()
     plugin.setup({ assessment = { openai = { model = 'openai-reviewer' } } })
     tmp, stdpath, system = vim.fn.tempname(), vim.fn.stdpath, vim.system
     vim.fn.stdpath = function(kind) return kind == 'data' and tmp or stdpath(kind) end
+    notebooks.use_folder(tmp .. '/straps/collab')
     ctx = { bufnr = require('straps.state').new_session(), cancelled = function() return false end, on_cancel = function() end }
     vim.b[ctx.bufnr].straps_provider = 'openai'
     reg.ensure_scope(ctx.bufnr)
@@ -174,7 +174,7 @@ describe('goal assessment', function()
       vim.wait(10000, function() return done end, 5)
       return result
     end
-    local b = tonumber(reg.call('tool.collab_start', { name = 'sample' }, ctx):match('bufnr: (%d+)'))
+    local b = notebooks.start('sample', ctx.bufnr).bufnr
     args = { bufnr = b, id = 'R1', command = "exec sh -c 'printf observed; printf diagnostic >&2; exit 7'" }
     vim.api.nvim_buf_set_lines(b, 0, -1, false, { '#+TITLE: Test', '* Scope and exclusions', 'one command', '* Requirements',
       '- R1: Report exit', '* Checks', '- R1: Compare status', '* Evidence references' })
@@ -221,6 +221,14 @@ describe('goal assessment', function()
     vim.api.nvim_buf_delete(args.bufnr, { force = true })
     vim.api.nvim_buf_delete(ctx.bufnr, { force = true })
     vim.fn.delete(tmp, 'rf')
+  end)
+  it('has goal tools that Straps accepts, and points to name in place of the buffer number', function()
+    local valid, why = pipeline.assessment_guard(ctx, assess.check_source, assess.source, function() return true end)()
+    check(valid == true and why == nil)
+    for _, name in ipairs({ 'status', 'review', 'challenge', 'check', 'assess' }) do
+      local about = reg.get('tool.collab_goal_' .. name).input_schema.properties.bufnr.description
+      check(about:find('Use name instead', 1, true) ~= nil and not about:find('collab_start', 1, true))
+    end
   end)
   local function tracked()
     local root = vim.uv.fs_realpath(tmp) .. "/project's files"
@@ -326,7 +334,7 @@ describe('goal assessment', function()
   it('records the project on creation and uses it after the working directory changes', function()
     local root, cwd = tracked(), vim.fn.getcwd(-1, -1)
     vim.api.nvim_set_current_dir(root)
-    local ok, created = pcall(require('straps_collab.collab').open, { name = 'goal', outcome = 'Test' }, true)
+    local ok, created = pcall(require('straps_collab.collab').start, { name = 'goal', outcome = 'Test' }, ctx)
     vim.api.nvim_set_current_dir(cwd)
     check(ok)
     local lines = vim.api.nvim_buf_get_lines(created.bufnr, 0, -1, false)
@@ -516,7 +524,7 @@ describe('goal assessment', function()
     response = contradiction
     check(vim.json.decode(run()).follow_up:find('Investigate the discrepancy', 1, true) == 1)
     local original = args.bufnr
-    args.bufnr = tonumber(reg.call('tool.collab_start', { name = 'second' }, ctx):match('bufnr: (%d+)'))
+    args.bufnr = notebooks.start('second', ctx.bufnr).bufnr
     vim.api.nvim_buf_set_lines(args.bufnr, 0, -1, false, vim.api.nvim_buf_get_lines(original, 0, -1, false))
     vim.api.nvim_buf_delete(original, { force = true })
     ctx = vim.tbl_extend('force', {}, ctx)

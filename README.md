@@ -18,7 +18,7 @@ Retry once, honoring Retry-After.
 
 Use a notebook to keep a question, its evidence and the decision in one file outside the transcript; the file stays after the session ends, and several sessions can subscribe to it. A notebook is a plain Org file that opens in a split window beside the session. Org is the outline format of Emacs Org mode. The example above shows an edited notebook; `:StrapsCollab` creates new notebooks from its own template. The notebook has no required headings, and both of you can write specifications and code in it.
 
-Starting or opening a notebook from a session subscribes that session to it. Each time you save changes to the notebook, every subscribed session receives a diff (the lines added and removed since it last saw the notebook). Saving starts a run in each idle subscribed session. `:help straps-collab-hooks` lists every case.
+Starting or opening a notebook from a session subscribes that session to it. Each time you save changes to the notebook, every subscribed session receives a list of the changed headings and a diff (the lines added and removed since it last saw the notebook). Saving starts a run in each idle subscribed session, up to five times until you write to the session. `:help straps-collab-hooks` lists every case.
 
 Straps sends the extension's tool definitions, tool results and prompt text to your session's provider. After you approve disclosure, `collab_goal_assess` and `collab_goal_challenge` send the title, scope, requirement and check to the configured reviewer in a separate request. An assessment adds the guarded command observation. A challenge adds your claim. **The reviewer can use a different provider from the session.** The verdict can quote command output back to the session's provider.
 
@@ -28,7 +28,11 @@ straps-exoskeleton stores notebooks as files in Neovim's data directory, `stdpat
 
 ## Requirements
 
-Neovim 0.11 or newer and Straps. [orgmode.nvim](https://github.com/nvim-orgmode/orgmode) is optional.
+Neovim 0.11 or newer, Straps and [straps-org](https://github.com/ducharmemp/straps-org). straps-org holds the notebook files and tools.
+
+**Remove [orgmode.nvim](https://github.com/nvim-orgmode/orgmode) first.** It and straps-org both act on Org files and both use keys below `<Leader>o`.
+
+If you do not call `require('straps-org').setup()`, this extension calls it with the defaults when Neovim starts, which maps keys below `<Leader>o`. Call it yourself to choose the keys and files. Also call it if you start Neovim with `nvim +Straps` and do not set up Straps in your configuration, or if your plugin manager loads straps-org later than the first session. Without that call, the notebook commands refuse there. straps-org replaces no mapping of yours; `:checkhealth straps-org` lists the keys that it left out. Set `vim.g.straps_org_disabled = true` before plugins load to keep straps-org installed and unused. See `:help straps-collab-straps-org`.
 
 ## Install
 
@@ -88,7 +92,7 @@ lazy.nvim:
 {
   'ducharmemp/straps-exoskeleton',
   lazy = false,
-  dependencies = { 'ducharmemp/straps' },
+  dependencies = { 'ducharmemp/straps', 'ducharmemp/straps-org' },
   main = 'straps_collab',
   opts = {
     assessment = { anthropic = { model = 'session' }, openai = { model = 'session' }, llamacpp = { model = 'session' } },
@@ -103,6 +107,7 @@ vim.pack (requires Neovim 0.12):
 ```lua
 vim.pack.add({
   'https://github.com/ducharmemp/straps',
+  'https://github.com/ducharmemp/straps-org',
   'https://github.com/ducharmemp/straps-exoskeleton',
 })
 require('straps').setup()
@@ -139,6 +144,32 @@ Nixvim configuration:
 ```
 
 The Nixvim module calls `require('straps_collab').register()` after Straps' setup. Notebooks work without the `setup()` call. Goals and assessments need it, because it sets the reviewer models.
+
+## Upgrade from the `collab_*` notebook tools
+
+The notebook tools moved to straps-org and are now `org_open`, `org_start`, `org_list`, `org_read`, `org_edit`, `org_patch`, `org_subscribe` and `org_unsubscribe`. The old names have no aliases. The `collab_goal_*` tools keep their names.
+
+1. Remove orgmode.nvim.
+2. Update straps, straps-org, straps-exoskeleton and straps-suite, in this order.
+3. Restart every running Neovim.
+4. Run `:checkhealth straps_collab`. It reports `goal tools registered` and `notebook tools registered`.
+
+At the first start after the upgrade, Straps rewrites saved sessions that name the old tools and keeps a backup of each. `:help straps-collab-upgrade` lists the calls that keep their input.
+
+### Changed behaviour
+
+- **Notices.** A save notice lists the author of each saved step. It no longer starts with `[straps] collaboration saved:`, and the message of a started run begins with `straps-org:`. Change filters that match the old texts.
+- **End of a subscription.** Deleting or unloading the notebook buffer does not end the notices. Use `org_unsubscribe`.
+- **Unsaved text.** Text that was unsaved at `:StrapsCollabOpen` is in the next notice.
+- **Runs.** Saves start up to five runs in a session until you write to it.
+- **Hook.** No default `hook.collab_on_write` exists. A hook of yours that calls `straps_collab.collab.frame_diff` fails, because this function is gone. Return `args.text` instead.
+- **Lua.** `straps_collab.collab` also lost `read`, `edit`, `patch`, `open`, `reopen`, `subscribe`, `unsubscribe`, `list`, `diff`, `rebase`, `present`, `describe`, `content`, `show` and `notebook_path`. `b:straps_collab_watch` and the `StrapsCollabDetach*` events are gone.
+- **Errors.** Some goal errors have no file and line before them. A missing notebook gives `straps_collab: ENOENT…`.
+- **Permissions.** A permission for `collab_edit` does not apply to `org_edit`. Permissions given in a prompt end with Neovim, so Straps asks again.
+
+### Going back
+
+After you go back to an older version, a session that names the new tools finds `org_open`, `org_start`, `org_list`, `org_subscribe` and `org_unsubscribe` missing. `:StrapsRestoreTranscripts` puts back the text from before the change of the names; later turns of the session are then only in its new backup. See `:help straps-collab-upgrade`.
 
 ## Configuration
 

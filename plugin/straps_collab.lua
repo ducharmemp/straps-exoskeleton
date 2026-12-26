@@ -1,9 +1,24 @@
 if vim.g.loaded_straps_collab then return end
 vim.g.loaded_straps_collab = true
 
-local function report(err)
-  local text = tostring(err):gsub('^straps_collab: ', '')
-  vim.notify('straps_collab: ' .. text, vim.log.levels.ERROR)
+local function report(err) require('straps_collab.collab').report(err) end
+
+local function set_up_org()
+  if package.loaded['straps_suite'] then return end
+  local ok, org = pcall(require, 'straps-org')
+  if ok and org.ensure then org.ensure() end
+end
+
+if vim.v.vim_did_enter == 1 then
+  set_up_org()
+else
+  vim.api.nvim_create_autocmd('VimEnter', { once = true, callback = set_up_org })
+end
+
+local function ready_plugin()
+  local plugin = require('straps_collab').register()
+  require('straps_collab.collab').need_notebooks()
+  return plugin
 end
 
 local function session_buffer()
@@ -46,7 +61,7 @@ local function create(input)
   if not target then return end
   local ok, err = pcall(function()
     local steering = input.outcome and goal_ready(target)
-    local plugin = require('straps_collab').register()
+    local plugin = ready_plugin()
     if steering and input.outcome ~= '' then plugin.assessment_options(target) end
     local result = in_scope(target, require('straps_collab.collab').start,
       input, { bufnr = target })
@@ -67,18 +82,18 @@ end
 
 vim.api.nvim_create_user_command('StrapsCollab', function(opts)
   create({ name = opts.args ~= '' and opts.args or nil })
-end, { nargs = '?', desc = 'Create a straps collaboration notebook and subscribe this session' })
+end, { nargs = '?', desc = 'straps_collab: create a collaboration notebook and subscribe this session' })
 
 vim.api.nvim_create_user_command('StrapsGoal', function(opts)
   create({ name = 'goal', outcome = vim.trim(opts.args) })
-end, { nargs = '*', desc = 'Start work on a one-line outcome with a shared specification' })
+end, { nargs = '*', desc = 'straps_collab: start work on a one-line outcome with a shared specification' })
 
 vim.api.nvim_create_user_command('StrapsGoalStatus', function()
   local ok, result = pcall(require('straps_collab.collab').goal_status, { bufnr = vim.api.nvim_get_current_buf() })
   if ok then vim.notify(result, vim.log.levels.INFO) else report(result) end
-end, { desc = 'Compare evidence stamps with the current notebook specification' })
+end, { desc = 'straps_collab: compare evidence stamps with the current notebook specification' })
 local function open(target, name)
-  require('straps_collab').register()
+  ready_plugin()
   local result = in_scope(target, require('straps_collab.collab').resume, { name = name }, { bufnr = target })
   assert(vim.api.nvim_buf_is_valid(result.bufnr), 'resume did not return a valid buffer')
   local win = window_showing(result.bufnr)
@@ -122,6 +137,6 @@ vim.api.nvim_create_user_command('StrapsCollabOpen', function(opts)
   end)
 end, {
   nargs = '?',
-  desc = 'Reopen a straps collaboration notebook and subscribe this session',
+  desc = 'straps_collab: reopen a collaboration notebook and subscribe this session',
   complete = function(arglead) return require('straps_collab.collab').complete(arglead) end,
 })

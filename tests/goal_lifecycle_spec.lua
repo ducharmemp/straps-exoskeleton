@@ -1,4 +1,4 @@
-local core = os.getenv('STRAPS_ROOT') or os.getenv('STRAPS_TEST_RTP')
+local notebooks = dofile('tests/notebooks.lua')
 local count = 0
 local function check(value)
   count = count + 1
@@ -17,9 +17,8 @@ end
 
 describe('goal completion', function()
   teardown(function() print('GOAL_ASSERTIONS=' .. count) end)
-  if not core then pending('set STRAPS_ROOT for integration'); return end
-  vim.opt.rtp:prepend(core)
-  package.path = core .. '/lua/?.lua;' .. core .. '/lua/?/init.lua;' .. package.path
+  if not notebooks.is_ready then pending('set STRAPS_ROOT and STRAPS_ORG_ROOT for integration'); return end
+  notebooks.load()
   require('straps').setup({ render = false })
   local loaded, pipeline = pcall(require, 'straps.pipeline')
   if not loaded or not pipeline.strict_observation then pending('requires strict command observations'); return end
@@ -81,6 +80,7 @@ describe('goal completion', function()
       plugin.setup({ assessment = { openai = { model = 'openai-reviewer' }, anthropic = { model = 'anthropic-reviewer' } } })
       tmp = vim.fn.tempname()
       vim.fn.stdpath = function(kind) return kind == 'data' and tmp or stdpath(kind) end
+      notebooks.use_folder(tmp .. '/straps/collab')
       ctx = { bufnr = require('straps.state').new_session(), cancelled = function() return false end, on_cancel = function() end }
       vim.b[ctx.bufnr].straps_provider = 'openai'
       reg.ensure_scope(ctx.bufnr)
@@ -91,7 +91,7 @@ describe('goal completion', function()
         vim.wait(10000, function() return done end, 5)
         return result
       end
-      notebook = tonumber(reg.call('tool.collab_start', { name = 'sample' }, ctx):match('bufnr: (%d+)'))
+      notebook = notebooks.start('sample', ctx.bufnr).bufnr
       vim.fn.mkdir(tmp .. '/project')
       project = vim.uv.fs_realpath(tmp .. '/project')
       spec()

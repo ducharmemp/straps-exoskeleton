@@ -1,13 +1,12 @@
-local core = os.getenv('STRAPS_ROOT') or os.getenv('STRAPS_TEST_RTP')
-if not core or core == '' then
+local setup = dofile('tests/notebooks.lua')
+if not setup.is_ready then
   describe('straps integration', function()
-    pending('requires STRAPS_ROOT (or legacy STRAPS_TEST_RTP) pointing to a straps checkout')
+    pending('requires STRAPS_ROOT (or legacy STRAPS_TEST_RTP) and STRAPS_ORG_ROOT pointing to checkouts of straps and straps-org')
   end)
   return
 end
 
-vim.opt.rtp:prepend(core)
-package.path = core .. '/lua/?.lua;' .. core .. '/lua/?/init.lua;' .. package.path
+setup.load()
 require('straps').setup({ render = false })
 require('straps_collab').register()
 local registry = require('straps.registry')
@@ -19,7 +18,7 @@ local function check(value)
 end
 local function drain()
   local done = false
-  vim.schedule(function() vim.schedule(function() done = true end) end)
+  vim.defer_fn(function() done = true end, 50)
   assert(vim.wait(1000, function() return done end))
 end
 local function text(buf) return table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), '\n') end
@@ -27,9 +26,21 @@ local function text(buf) return table.concat(vim.api.nvim_buf_get_lines(buf, 0, 
 describe('actual straps registry and notification integration', function()
   local state, loop = require('straps.state'), require('straps.loop')
   local tmp, stdpath, ctx, notebooks
-  local function tool(name, args) return registry.call('tool.collab_' .. name, args, ctx) end
+  local function tool(name, args)
+    if vim.startswith(name, 'goal_') then return registry.call('tool.collab_' .. name, args, ctx) end
+    ctx.await = function(start)
+      local done, result = false, nil
+      start(function(value) result, done = value, true end)
+      vim.wait(10000, function() return done end, 5)
+      return result
+    end
+    return registry.call('tool.org_' .. name, args, ctx)
+  end
   local function notebook(name)
-    local buf = tonumber(tool('start', { name = name }):match('bufnr: (%d+)'))
+    local before = {}
+    for _, buf in ipairs(vim.api.nvim_list_bufs()) do before[buf] = true end
+    check(tool('start', { name = name }):find('Made the notebook.', 1, true) == 1)
+    local buf = vim.iter(vim.api.nvim_list_bufs()):find(function(each) return not before[each] and vim.bo[each].filetype == 'org' end)
     notebooks[#notebooks + 1] = buf
     return buf
   end
@@ -46,7 +57,8 @@ describe('actual straps registry and notification integration', function()
   before_each(function()
     tmp, stdpath, notebooks = vim.fn.tempname(), vim.fn.stdpath, {}
     vim.fn.stdpath = function(kind) return kind == 'data' and tmp or stdpath(kind) end
-    ctx = { bufnr = state.new_session() }
+    setup.use_folder(tmp .. '/straps/collab')
+    ctx = { bufnr = state.new_session(), cancelled = function() return false end, on_cancel = function() end }
     registry.ensure_scope(ctx.bufnr)
     registry.define({ name = 'fn.provider', kind = 'fn', source = [[return function(req, ctx)
       local requests = vim.b[ctx.bufnr].provider_requests or {}
@@ -63,7 +75,7 @@ describe('actual straps registry and notification integration', function()
     vim.fn.delete(tmp, 'rf')
   end)
 
-  it('sends the surviving saved diffs once in the first provider request', function()
+  it('sends each saved change once in the first provider request', function()
     local a, b = notebook('first'), notebook('second')
     local read, removed = notebook('read'), notebook('removed')
     local scope = registry.active_scope()
@@ -73,8 +85,8 @@ describe('actual straps registry and notification integration', function()
     save(read, { 'already read edit' })
     save(removed, { 'unsubscribed edit' })
     save(a, final)
-    check(tool('read', { bufnr = read }):find('     1\talready read edit', 1, true) ~= nil)
-    tool('unsubscribe', { bufnr = removed })
+    check(tool('read', { file = vim.api.nvim_buf_get_name(read) }):find('1\talready read edit', 1, true) ~= nil)
+    tool('unsubscribe', { name = 'removed' })
     drain()
     check(#requests() == 1)
     local parts = {}
@@ -86,22 +98,22 @@ describe('actual straps registry and notification integration', function()
       end
     end
     local sent = table.concat(parts, '\n')
-    check(once(sent, 'collaboration saved: ' .. vim.api.nvim_buf_get_name(a)))
+    check(once(sent, vim.api.nvim_buf_get_name(a)))
     check(once(sent, '+human edit\n+%%[straps:user]%%\n+\n'))
     local _, endings = sent:gsub('%(end of diff%)', '')
     check(endings == 2)
-    check(once(sent, 'collaboration saved: ' .. vim.api.nvim_buf_get_name(b)))
+    check(once(sent, vim.api.nvim_buf_get_name(b)))
     check(once(sent, '+second notebook edit'))
-    check(sent:find('intermediate revision', 1, true) == nil)
+    check(once(sent, '+intermediate revision'))
     check(sent:find('already read edit', 1, true) == nil)
     check(sent:find('unsubscribed edit', 1, true) == nil)
     check(not loop.running(ctx.bufnr) and text(ctx.bufnr):find('notebook reviewed', 1, true) ~= nil)
     check(registry.active_scope() == scope)
-    check(registry.call('fn.capability', 'collab_read', { bufnr = a }) == 'read')
-    check(registry.call('fn.capability', 'collab_edit', { bufnr = a }) == 'edit')
+    check(registry.call('fn.capability', 'org_read', { file = vim.api.nvim_buf_get_name(a) }) == 'read')
+    check(registry.call('fn.capability', 'org_edit', { file = vim.api.nvim_buf_get_name(a) }) == 'edit')
     local before = text(ctx.bufnr)
-    tool('edit', { bufnr = a, old_string = 'human edit', new_string = 'agent edit' })
-    tool('patch', { bufnr = a, hunks = { { start_line = 1, end_line = 1, new_text = 'patched', expected_old_text = 'agent edit' } } })
+    tool('edit', { file = vim.api.nvim_buf_get_name(a), old_string = 'human edit', new_string = 'agent edit' })
+    tool('patch', { file = vim.api.nvim_buf_get_name(a), hunks = { { start_line = 1, end_line = 1, new_text = 'patched', expected_old_text = 'agent edit' } } })
     drain()
     check(vim.fn.readfile(vim.api.nvim_buf_get_name(a))[1] == 'patched')
     check(vim.b[a].straps_last_writer.session == ctx.bufnr)

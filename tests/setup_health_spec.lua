@@ -19,7 +19,10 @@ it('health checks registration without creating notebooks', function()
   vim.health = setmetatable({}, { __index = function(_, key) return function(msg) reports[#reports + 1] = key .. ':' .. msg end end })
   package.loaded['straps.registry'] = { get = function() return {} end }
   require('straps_collab.health').check()
-  assert.is_truthy(table.concat(reports):find('ok:collaboration tools registered', 1, true))
+  local all = table.concat(reports, '\n')
+  assert.is_truthy(all:find('ok:goal tools registered', 1, true))
+  assert.is_nil(all:find('orgmode.nvim is optional', 1, true))
+  assert.is_true(all:find('error:straps-org is missing', 1, true) ~= nil or all:find('ok:notebook tools registered', 1, true) ~= nil)
   local plugin = require('straps_collab')
   local register = plugin.register
   plugin.register = function() return plugin end

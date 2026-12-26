@@ -19,22 +19,39 @@
     "root": {
       "inputs": {
         "nixpkgs": "nixpkgs",
-        "straps": "straps"
+        "straps": "straps",
+        "straps-org": "straps-org"
       }
     },
     "straps": {
       "flake": false,
       "locked": {
-        "lastModified": 1798223997,
-        "narHash": "sha256-gWzP8l39nL0tjygGZEivBcymE/sHXKXr1riIGylVErg=",
+        "lastModified": 1798429038,
+        "narHash": "sha256-OeblActgarbT1lGjHvO4kvB9mnNzYV6e/+J5FZatjS4=",
         "owner": "ducharmemp",
         "repo": "straps",
-        "rev": "0704ecb53698debee302fe6fe0e3710ce46d6432",
+        "rev": "c5b24f071cb715893a4e0ea394b288a037df92f3",
         "type": "github"
       },
       "original": {
         "owner": "ducharmemp",
         "repo": "straps",
+        "type": "github"
+      }
+    },
+    "straps-org": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798429038,
+        "narHash": "sha256-J1R/pQlMWaunifmwwYJmzdNZYCMiiLamKAM/wsGz5Ko=",
+        "owner": "ducharmemp",
+        "repo": "straps-org",
+        "rev": "63436d8f02dab94c182188fcfc125bfaf27beafe",
+        "type": "github"
+      },
+      "original": {
+        "owner": "ducharmemp",
+        "repo": "straps-org",
         "type": "github"
       }
     }

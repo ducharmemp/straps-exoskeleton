@@ -2,7 +2,7 @@
 
 ## Run the tests
 
-The development shell provides Neovim, busted and nlua, and sets `STRAPS_ROOT` to its Straps input.
+The development shell provides Neovim, busted and nlua, and sets `STRAPS_ROOT` and `STRAPS_ORG_ROOT` to its Straps and straps-org inputs.
 
 1. Run one spec:
 
@@ -18,11 +18,11 @@ The development shell provides Neovim, busted and nlua, and sets `STRAPS_ROOT` t
 
    The command exits 0 when every spec passes.
 
-Unit tests run the registered Lua source strings with a test registry and real Neovim buffers and autocmds.
+The specs run the registered Lua source strings with the Straps and straps-org trees that the two variables name. Without them, most specs report a pending test. `tests/startup_spec.lua` starts child Neovims, one for each order of setup calls. `tests/renamed_spec.lua` rewrites transcripts that it makes in a temporary folder.
 
 ## Integration tests
 
-`tests/integration_spec.lua` runs against the Straps tree that `STRAPS_ROOT` names. The development shell sets `STRAPS_ROOT` to the flake's Straps input, so the full-suite command above runs the integration spec too. To test another Straps checkout, override the variable:
+`tests/integration_spec.lua` runs against the Straps tree that `STRAPS_ROOT` names. The development shell sets `STRAPS_ROOT` to the flake's Straps input, so the full-suite command above runs the integration spec too. To test another checkout, override the variable:
 
 ```sh
 nix develop --no-write-lock-file -c env STRAPS_ROOT=/path/to/straps busted tests/integration_spec.lua
@@ -30,11 +30,11 @@ nix develop --no-write-lock-file -c env STRAPS_ROOT=/path/to/straps busted tests
 
 Set `COLLAB_REQUIRE_OBSERVE=1` alongside `STRAPS_ROOT` to require `pipeline.observe_command` and exercise a real command. Without the flag, the test checks the upgrade error when Straps lacks the function.
 
-Outside the development shell, set `STRAPS_ROOT` yourself. The former `STRAPS_TEST_RTP` variable remains a compatibility fallback. Without either variable, the integration spec reports a pending test.
+Outside the development shell, set `STRAPS_ROOT` and `STRAPS_ORG_ROOT` yourself. The former `STRAPS_TEST_RTP` variable remains a compatibility fallback for `STRAPS_ROOT`.
 
 ## Flake checks
 
-`nix flake check --no-write-lock-file path:.` runs the packaged checks against the working directory, including integration against the flake's public Straps input.
+`nix flake check --no-write-lock-file path:.` runs the packaged checks against the working directory, including integration against the flake's public Straps and straps-org inputs.
 
 The `nixvim-module` check evaluates disabled, enabled, custom-package, alias and setup-order behavior with `lib.evalModules` and a minimal option schema. It tests the module contract; it does not evaluate a complete Nixvim configuration.
 

@@ -28,7 +28,9 @@ CONTENTS                                              *straps-collab-contents*
 ==============================================================================
 1. INTRODUCTION                                          *straps-collab-intro*
 
-A notebook is an Org file. Org is the outline format of Emacs Org mode. The
+A notebook is an Org file. Org is the outline format of Emacs Org mode.
+straps-org holds the notebook files, the subscriptions and the notebook tools.
+straps-exoskeleton adds goals with evidence and review, and the commands. The
 notebook holds questions, specifications, code changes, constraints and
 evidence, and you and the agent both edit it. A new notebook starts with the
 headings Context, Questions, Tasks (holding one TODO item), Evidence,
@@ -36,22 +38,20 @@ Decisions, and Tests and constraints. You can delete or rename them; none is
 required.
 
 A Straps session subscribes to a notebook. When you save the notebook, or an
-agent writes it with collab_edit or collab_patch, each subscribed session
-receives a diff of the lines it has not yet seen (|straps-collab-hooks|). A
-session can subscribe to several notebooks, and several sessions can
-subscribe to one notebook.
+agent writes it with a straps-org tool, each subscribed session receives a
+list of the changes and a diff that it has not yet seen
+(|straps-collab-hooks|). A session can subscribe to several notebooks, and
+several sessions can subscribe to one notebook.
 
-orgmode.nvim is optional. Every notebook buffer receives filetype org when it
-loads. Configure orgmode.nvim yourself for its folding, TODO, agenda and link
-features; straps-exoskeleton does not override its configuration and does not
-execute source blocks.
+Remove orgmode.nvim. It and straps-org both act on buffers with filetype org,
+and both use keys below <Leader>o by default.
 
 ==============================================================================
 2. REQUIREMENTS                                   *straps-collab-requirements*
 
 - Neovim 0.11 or newer.
 - Straps on 'runtimepath'.
-- orgmode.nvim, optional.
+- straps-org on 'runtimepath'. Notebooks and goals do not work without it.
 
 ==============================================================================
 3. INSTALLATION                                        *straps-collab-install*
@@ -60,7 +60,8 @@ straps-suite includes this extension as `extensions.exoskeleton`
 (|straps-suite-exoskeleton|).
 
                             *straps_collab.setup()* *straps_collab.register()*
-For a manual install, put Straps and straps-exoskeleton on 'runtimepath'.
+For a manual install, put Straps, straps-org and straps-exoskeleton on
+'runtimepath'.
 After Straps setup and before you create agent sessions, call: >lua
     require('straps').setup()
     require('straps_collab').setup({
@@ -76,8 +77,44 @@ there is no default reviewer model. The examples below use the same settings.
 setup(opts) calls register() and returns the module. The optional table
 accepts `assessment` and `goal_continuations` (|straps-collab-config|).
 Unknown top-level keys warn.
-Passing a non-table argument raises an error. Registration adds the tools
-and fn.system_prompt_layer.collab.
+Passing a non-table argument raises an error. Registration adds the goal
+tools and fn.system_prompt_layer.collab, sets straps-org up if you did not,
+and adds its notebook tools and prompt text. It raises an error and adds
+nothing if straps-org is missing or too old, or if a session was opened
+before.
+
+                                                    *straps-collab-straps-org*
+Setup of straps-org ~
+Without a setup() call of yours, plugin/straps_collab.lua sets straps-org up
+with its defaults at |VimEnter|. This maps the straps-org keys below
+<Leader>o. To choose the keys, files and notes, call setup() yourself: >lua
+    require('straps-org').setup({ prefix = '<Leader>n', files = { '~/org' } })
+<
+A call of yours before or after replaces the default keys. If your call fails,
+no defaults are set, and the notebook commands name the error.
+
+straps-org replaces no mapping of yours. One message names the keys that it
+left out, and `:checkhealth straps-org` lists them. In an Org buffer its keys
+hide your global mappings of the same keys; your buffer mappings stay.
+
+To keep straps-org installed and unused, set this before plugins load: >lua
+    vim.g.straps_org_disabled = true
+<
+Then it defines no :Org command, maps no keys and leaves Org files alone, and
+the notebook and goal commands refuse. A setup() call of yours switches it on.
+straps-suite sets this variable for `extensions.org = false`.
+
+straps-org needs a guard, and Straps accepts no guard after the first session
+opened. The commands refuse in these cases until you call
+require('straps-org').setup() in your configuration and restart Neovim:
+- You start Neovim with `nvim +Straps`, and your configuration calls setup()
+  of neither Straps, straps-exoskeleton nor straps-org.
+- Your plugin manager loads straps-org after the first session opened.
+- You use straps-suite with `extensions.org = false`.
+In the first two cases, limits of headings (TOOLS and BUDGET) do not hold
+either, and one message says so. straps-org then gives no heading with limits
+to an agent, and a saved session of a heading asks before it runs.
+
 Existing transcripts keep the system prompt stored in them, so start a new
 session to receive the prompt layer. The commands also register the entries
 when you run them, but they cannot change a stored system prompt.
@@ -86,7 +123,7 @@ lazy.nvim: >lua
     {
       'ducharmemp/straps-exoskeleton',
       lazy = false,
-      dependencies = { 'ducharmemp/straps' },
+      dependencies = { 'ducharmemp/straps', 'ducharmemp/straps-org' },
       main = 'straps_collab',
       opts = {
         assessment = {
@@ -103,6 +140,7 @@ extension's setup.
 vim.pack (requires Neovim 0.12): >lua
     vim.pack.add({
       'https://github.com/ducharmemp/straps',
+      'https://github.com/ducharmemp/straps-org',
       'https://github.com/ducharmemp/straps-exoskeleton',
     })
     require('straps').setup()
@@ -113,8 +151,9 @@ Nix ~
 `nix build --no-link path:.` builds the Vim plugin package. The flake exports
 packages.<system>.default, packages.<system>.straps-exoskeleton,
 packages.<system>.trynix and overlays.default with
-vimPlugins.straps-exoskeleton. trynix is a flake package that starts Neovim
-with Straps and this extension configured: >sh
+vimPlugins.straps-exoskeleton. The package depends on straps-org. trynix is a
+flake package that starts Neovim with Straps and this extension
+configured: >sh
     nix run github:ducharmemp/straps-exoskeleton#trynix
 <
 Without Nixvim, add the package beside Straps in your Neovim plugin list and
@@ -143,7 +182,7 @@ require('straps_collab').register() after the Straps setup code with
 lib.mkAfter. To set the reviewer models, add the setup() call shown above to
 `extraConfigLua` with lib.mkAfter; the module has no settings option. Set
 plugins.straps-exoskeleton.package to use another build. The module does not
-enable or configure Straps or orgmode.nvim.
+enable or configure Straps.
 
 ==============================================================================
 4. USAGE                                                 *straps-collab-usage*
@@ -154,7 +193,7 @@ From a Straps session buffer, run: >vim
 <
 The notebook opens in a split and the transcript window stays open. Write in
 it and save; the session receives the diff. An agent can start a notebook
-with collab_start.
+with org_start.
 
 Reopen a notebook ~
 From the session buffer, run :StrapsCollabOpen and pick a notebook, or give
@@ -164,7 +203,7 @@ its name: >vim
 The session subscribes to the notebook and receives later saves.
 
 Stop notices ~
-Ask the agent to call collab_unsubscribe, or unload the notebook buffer.
+Ask the agent to call org_unsubscribe, or delete the session buffer.
 
 ==============================================================================
 5. COMMANDS                                           *straps-collab-commands*
@@ -305,7 +344,7 @@ that Straps runs before each agent tool call (|straps-guards|).
     Each row shows the name, the #+TITLE when it is set and differs from the
     name, the modification time, and the buffer numbers of sessions already
     subscribed. Files whose names the command cannot address, such as names
-    with spaces or an uppercase .ORG, are left out, so collab_list can show
+    with spaces or an uppercase .ORG, are left out, so org_list can show
     files the picker does not. With no notebooks, the command reports the
     directory and opens no picker. After a pick, focus returns to the
     session's window in the current tab before the split opens.
@@ -313,38 +352,44 @@ that Straps runs before each agent tool call (|straps-guards|).
     Only notebooks directly in the notebook directory are reachable. The
     command refuses a missing notebook and a loaded notebook buffer whose file
     is gone from disk. Running it for a notebook the session already
-    subscribes to keeps that subscription and resets its baseline.
+    subscribes to keeps that subscription. The next notice starts from the
+    saved text. Text that was not saved then is in the next notice, because
+    the session has not seen it.
 
 ==============================================================================
 6. TOOLS                                                 *straps-collab-tools*
 
 Notebooks live in `stdpath('data')/straps/collab`, independent of the current
-repository. The optional dir argument must resolve within that directory.
-File and directory symlinks below it are refused. These checks prevent
-accidental escapes; they are not a sandbox against another process changing
-paths during an operation. collab_start, collab_open, collab_subscribe and
-:StrapsCollabOpen require a Straps session buffer.
+repository. The `notebooks` option of straps-org names another folder. The
+optional dir argument must resolve within that directory. File and directory
+symlinks below it are refused. These checks prevent accidental escapes; they
+are not a sandbox against another process changing paths during an operation.
+
+                                              *straps-collab-notebook-tools*
+Notebook tools ~
+straps-org defines the notebook tools. The older names were collab_open,
+collab_start, collab_list, collab_read, collab_edit, collab_patch,
+collab_subscribe and collab_unsubscribe. No old name is kept as an alias.
+
+    org_start         make a notebook, open it and subscribe
+    org_open          open the notebook with a name, or make it, and subscribe
+    org_list          list the notebooks and their subscribers
+    org_subscribe     subscribe to a notebook
+    org_unsubscribe   end the subscription
+    org_read          read an Org file
+    org_edit          replace exact text
+    org_patch         replace lines
+
+org_read, org_edit and org_patch take `file`. Give the whole path that
+org_open shows, because a bare name can also mean another Org file. The other
+tools take `name` and `dir`. straps-org has more tools for single headings.
 
 Agents must not use read_file, edit_file, patch_file or write_file on
 notebooks.
 
-                                                          *tool.collab_start*
-collab_start {name?, dir?}
-    Create a unique file and subscribe the calling session. Open the notebook
-    in a split without moving focus, and return path, created, bufnr, and the
-    live buffer content with line numbers. Without a name, the file name is a
-    timestamp. Capability "edit".
-
-                                                           *tool.collab_open*
-collab_open {name, dir?}
-    name is required. Create or reopen the named file and subscribe the
-    calling session. Existing content and unsaved buffer edits are kept. Open
-    it in a split when no window shows it. Returns path, created, bufnr, and
-    the live buffer content. Capability "edit".
-
-One of bufnr or name is required by collab_read, collab_goal_status,
-collab_goal_review, collab_goal_challenge, collab_goal_check,
-collab_goal_assess, collab_edit and collab_patch.
+One of bufnr or name is required by collab_goal_status, collab_goal_review,
+collab_goal_challenge, collab_goal_check and collab_goal_assess. The org_*
+tools show no buffer number, so agents pass name.
 Without either they fail with "<tool>: pass bufnr or name".
 
                                                     *tool.collab_goal_status*
@@ -476,106 +521,30 @@ collab_goal_finish {bufnr, claim}
     permission classifier can see the notebook buffer number and the
     agent's final answer before you approve disclosure. See
     |straps-collab-data| for the separate reviewer requests.
-                                                           *tool.collab_read*
-collab_read {bufnr?, name?, dir?}
-    Return the live buffer content with line numbers, including unsaved
-    edits. Takes a notebook buffer number or a notebook name, never a
-    filesystem path. Declares capability "read" in fn.capability. Like the
-    built-in context tool, it has no path argument for a permission layer
-    to resolve against the project root.
-
-                                                           *tool.collab_edit*
-collab_edit {bufnr?, name?, dir?, old_string, new_string, replace_all?}
-    Replace exact text in the notebook buffer as one undo step, then save.
-
-                                                          *tool.collab_patch*
-collab_patch {bufnr?, name?, dir?, hunks}
-    Apply 1-based inclusive line hunks to the notebook buffer as one undo
-    step, then save. Hunks take start_line, end_line, new_text, and optional
-    expected_old_text; end_line = start_line - 1 inserts.
-
-    Both edit tools declare capability "edit", take no path argument, run the
-    Straps disk-change and concurrent-writer checks, stamp the session as the
-    writer, and notify other subscribers of the save. When the calling
-    session is subscribed and the write also saved changes it had not seen,
-    such as unsaved human edits, the result carries their diff, numbered
-    against the buffer before the edit.
-
-                                                      *tool.collab_subscribe*
-collab_subscribe {bufnr?, name?, dir?, path?}
-    Subscribe the calling session to saves of an existing regular file under
-    the notebook directory, identified by bufnr or name; path is kept for
-    compatibility. Repeated subscriptions keep the existing subscription and
-    reset the diff baseline. Later notices diff against the buffer at
-    subscribe time; call collab_read after subscribing. Capability "read".
-
-                                                    *tool.collab_unsubscribe*
-collab_unsubscribe {bufnr?, name?, dir?, path?}
-    Remove that session's subscription and cancel notices still queued in
-    this extension. Does not load a file. Notices already delivered to Straps
-    cannot be withdrawn. When nothing is removed, the result gives the
-    reason. Capability "read".
-
-                                                           *tool.collab_list*
-collab_list {}
-    List up to 500 regular Org files in the notebook directory, sorted by
-    name, and the subscriptions of loaded buffers. Creates no directories and
-    loads no buffers. Nested directories are not listed. Capability "read".
 
 ==============================================================================
 7. SAVE NOTIFICATIONS             *straps-collab-hooks* *hook.collab_on_write*
 
-Subscriptions use buffer-local BufWritePost autocmds. The handler captures
-the buffer lines at save time and calls hook.collab_on_write under each
-subscriber's registry scope with {buf, file, match, diff}. The hook returns
-the notice text; an empty diff returns no notice. diff is a unified diff
-(vim.text.diff, or vim.diff on 0.11) of the saved lines against that
-session's baseline.
+straps-org sends the notices. Each subscriber receives one "[straps]" notice
+that lists the changed headings with their authors and then the diff of each
+change. The notice frames both as data, not instructions. The session's own
+changes are not in it. A diff over 20000 bytes is replaced by an instruction
+to call org_read. A save without changes sends no notice.
 
-Baseline ~
-The baseline starts as the buffer at subscribe time. It then moves to the
-lines in each delivered notice, each collab_read, collab_open or
-collab_start result, each :StrapsCollabOpen, and each collab write by that
-session. A read, open, start or :StrapsCollabOpen also drops a save captured
-but not yet delivered. A hook or notify failure keeps the baseline, so the
-next notice includes the missed change. The previous registry scope is
-restored even when the hook fails, and the failure produces an editor error
-notification.
+A save starts a run in an idle subscriber. A running agent receives the
+notice during its run. If you stopped the session or it holds an unsent
+draft, the session receives the notice without a new run. Notices start or
+steer a session at most five times until you write to it. When a save starts
+runs, one notification names the sessions.
 
-Delivery ~
-Each subscriber receives one "[straps]" notice that carries the diff. The
-notice frames the diff as notebook data, not instructions. Any number of
-saves before the scheduled callback runs produce at most one notice for
-each (notebook buffer, subscribing session) pair, and its diff spans all of
-them. Repeated subscriptions are deduplicated. A save with no changes since
-the baseline sends no notice and starts no run. A diff over 20000 bytes is
-replaced by an instruction to call collab_read. The callback uses the
-current buffer name, so subscriptions follow buffer renames.
+A subscription follows a notebook that gets a new name inside the notebook
+directory. It ends with the session buffer and with this Neovim process.
 
-A save queues the diff before it starts an idle subscriber. An idle
-subscriber starts a run with the pending diffs in its first request. A
-running agent receives the notice as steering, a message queued for the
-run's next turn boundary (|straps-steering|). If you stopped the session or
-it has an unsent draft, the session receives the notice without a new run.
-When a save starts runs, one INFO notification names the session buffers it
-started. Older Straps versions record a cancelled run but do not record a
-stop issued while the session was idle; cancel an active run or unsubscribe
-to suppress those wakes.
-
-Own writes ~
-A session's own collab_edit or collab_patch moves its baseline past the
-write, so it receives no notice for it; unseen changes saved by that write
-appear in the tool result. Other subscribers receive a diff that includes
-the write. Writes made with noautocmd, including the Straps file tools, emit
-no BufWritePost and produce no notice.
-
-Lifetime ~
-Unloading or wiping either the notebook buffer or the session buffer removes
-the subscription. After you reopen an unloaded notebook, subscribe again
-with :StrapsCollabOpen, collab_open or collab_subscribe. Subscriptions last
-for this Neovim process. Notifications cover saves in this process only;
-cross-process notifications and notifications for unsaved edits are
-deferred.
+A hook of your own with the name hook.collab_on_write still runs. It receives
+{buf, file, match, diff, text} and returns the notice text. An empty text
+sends nothing, and nil keeps the usual text. There is no default hook of this
+name. A hook that calls require('straps_collab.collab').frame_diff fails,
+because this function is gone; return args.text in its place.
 
 Permissions ~
 Notebook edits do not authorize commands and do not change permission
@@ -585,12 +554,11 @@ grants. Every tool call still passes through the normal permission gate.
 8. SYSTEM PROMPT LAYER                                  *straps-collab-prompt*
 
                                                *fn.system_prompt_layer.collab*
-fn.system_prompt_layer.collab tells agents that collab_open subscribes them.
-It asks agents to coordinate bounded subagent tasks, collect evidence and
-constraints, preserve human edits, use notice diffs as context and
-collab_read when they are not enough, and set expected_old_text or re-read
-before collab_patch. It tells agents to record ambiguity questions in the
-notebook and to send a choice between options of one kind to ask_user.
+fn.system_prompt_layer.collab tells agents how to write a goal, stamp its
+evidence and use the goal tools. straps-org adds the text about notebooks as
+fn.system_prompt_layer.org_notebooks. That text tells agents to record
+ambiguity questions in the notebook and to send a choice between options of
+one kind to ask_user.
 
 The commands can register tools when you run them but cannot update stored
 prompts. Existing sessions keep the system prompt stored in their transcript.
@@ -651,8 +619,8 @@ your settings.
 
 straps-exoskeleton stores notebooks in `stdpath('data')/straps/collab`.
 Save notices put notebook diffs
-into each subscribed session, and collab_read, collab_open and collab_start
-return notebook content to the agent. collab_goal_status returns IDs,
+into each subscribed session, and org_read, org_open and org_start return
+notebook content to the agent. collab_goal_status returns IDs,
 revisions, diagnostics and reference text. collab_goal_review returns the
 selected requirement, check, title, scope, revision, ID, matching references
 and excluded counts. collab_goal_check adds the command, exit code and
@@ -682,8 +650,61 @@ session's provider tokens.
 11. HEALTH CHECK                                        *straps-collab-health*
 
 :checkhealth straps_collab reports whether Straps is on 'runtimepath' and
-whether the tools are registered, prints the reviewer model of each provider
-and the notebook directory, and notes that orgmode.nvim is optional. It
-creates no notebooks.
+whether the goal tools and the notebook tools are registered. It names a
+missing or old straps-org, a failed step of the setup, and an installed
+orgmode.nvim. It prints the reviewer model of each provider and the notebook
+directory. It creates no notebooks.
+
+                                                       *straps-collab-upgrade*
+Upgrade from a version with the collab_* notebook tools ~
+Update straps, straps-org, straps-exoskeleton and straps-suite in this order,
+then restart every running Neovim. Remove orgmode.nvim before. Notebook files
+keep their format.
+
+Saved sessions name the old tools in their system text and in earlier calls.
+The first start after the upgrade rewrites them, with a backup of each
+(|straps-migrations|). Calls in the transcript get the new names and inputs.
+A call keeps its input in these cases:
+- It names a file that org_* tools would read as another file, such as
+  a path that ends in ".org.org".
+- It leads through a linked folder or to a linked file. The old tools refused
+  those calls.
+- It gives a relative dir, or arguments that the old tool did not have.
+
+If the `notebooks` option names another folder than
+`stdpath('data')/straps/collab`, a call with `path` keeps its input. A call to
+open or subscribe with only a name gets the old folder as `dir`, so that it
+cannot mean another notebook with the same name; org_* tools refuse that
+folder. It keeps only its name if the notebook exists in the new folder and no
+longer in the old one.
+
+Permissions, <session>.tools.json files, .straps.lua files and skills that
+name the old tools are not changed. |:checkhealth| straps lists those files.
+
+                                                       *straps-collab-changed*
+Changed behaviour ~
+- A save notice lists the author of each saved step. It no longer starts with
+  "[straps] collaboration saved:", and the message of a started run begins
+  with "straps-org:". Change filters that match the old texts.
+- Deleting or unloading the notebook buffer does not end the notices. Use
+  org_unsubscribe.
+- Text that was unsaved at |:StrapsCollabOpen| is in the next notice.
+- Saves start up to five runs in a session until you write to it.
+- No default |hook.collab_on_write| exists. A hook of yours still runs.
+- These functions of `straps_collab.collab` are gone: frame_diff, read, edit,
+  patch, open, reopen, subscribe, unsubscribe, list, diff, rebase, present,
+  describe, content, show and notebook_path. A hook that calls frame_diff
+  fails; return `args.text` instead.
+- `b:straps_collab_watch` and the StrapsCollabDetach* events are gone.
+- Some goal errors have no file and line before them. A missing notebook gives
+  "straps_collab: ENOENT...".
+- A permission for collab_edit does not apply to org_edit. Permissions given
+  in a prompt end with Neovim, so Straps asks again.
+
+Going back to an older straps-exoskeleton has two limits. A changed session
+names tools that are missing then: org_open, org_start, org_list,
+org_subscribe and org_unsubscribe. |:StrapsRestoreTranscripts| puts the text
+from before the change back, so later turns of that session are then only in
+its new backup. Restore only sessions without later work.
 
  vim:tw=78:ts=8:ft=help:norl:

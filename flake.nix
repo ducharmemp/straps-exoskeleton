@@ -4,16 +4,25 @@
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
   inputs.straps = { url = "github:ducharmemp/straps"; flake = false; };
+  inputs.straps-org = { url = "github:ducharmemp/straps-org"; flake = false; };
 
-  outputs = { self, nixpkgs, straps }:
+  outputs = { self, nixpkgs, straps, straps-org }:
     let
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+
+      mkOrg = pkgs: pkgs.vimUtils.buildVimPlugin {
+        pname = "straps-org";
+        version = straps-org.shortRev or "dev";
+        src = straps-org;
+        nvimSkipModules = [ "straps-org.search_process" "straps-org.pandoc_filter" ];
+      };
 
       mkPlugin = pkgs: pkgs.vimUtils.buildVimPlugin {
         pname = "straps-exoskeleton";
         version = self.shortRev or self.dirtyShortRev or "dev";
         src = self;
+        dependencies = [ (mkOrg pkgs) ];
         meta = {
           description = "Collaborative org-mode notebooks for straps.nvim";
           license = nixpkgs.lib.licenses.mit;
@@ -68,6 +77,7 @@
       devShells = forAllSystems (pkgs: {
         default = pkgs.mkShell {
           STRAPS_ROOT = "${straps}";
+          STRAPS_ORG_ROOT = "${straps-org}";
           packages = [
             pkgs.neovim
             pkgs.luajitPackages.busted pkgs.luajitPackages.nlua
@@ -88,9 +98,11 @@
           dontBuild = true;
           doCheck = true;
           checkPhase = ''
-            export STRAPS_ROOT=${straps}
+            export STRAPS_ROOT=${straps} STRAPS_ORG_ROOT=${straps-org}
             export HOME=$TMPDIR
             export XDG_DATA_HOME=$TMPDIR/data XDG_STATE_HOME=$TMPDIR/state XDG_CACHE_HOME=$TMPDIR/cache
+            export XDG_RUNTIME_DIR=$TMPDIR/run
+            mkdir -m 700 $XDG_RUNTIME_DIR
             fail=0
             for t in tests/*_spec.lua; do
               echo "== $t"

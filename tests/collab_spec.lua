@@ -5,44 +5,32 @@ local function check(value, message)
   assert.is_true(value, message or ('assertion ' .. count))
 end
 
+local notebooks = dofile('tests/notebooks.lua')
+if not notebooks.is_ready then
+  describe('collaboration behavior', function() pending('set STRAPS_ROOT and STRAPS_ORG_ROOT') end)
+  return
+end
+notebooks.load()
+require('straps').setup({ render = false })
+require('straps_collab').register()
+
+local reg, share = require('straps.registry'), require('straps-org.share')
+local sessions = require('straps-org.sessions')
+local collab = require('straps_collab.collab')
+
 local function drain()
   local done = false
-  vim.schedule(function() done = true end)
+  vim.defer_fn(function() done = true end, 20)
   assert(vim.wait(1000, function() return done end))
 end
 
-local reg, tmp, original_stdpath, initial_buffers, original_notify, errors, levels, original_ui
-local original_loop, original_state, original_steering, original_pipeline
-local function run_started(b)
-  vim.api.nvim_exec_autocmds('User', { pattern = 'StrapsRunStart', data = { bufnr = b } })
-end
-local function registry()
-  local r = { entries = {}, scope = nil, notices = {} }
-  function r.define_default(spec)
-    if not r.entries[spec.name] then
-      spec.fn = assert(loadstring(spec.source))()
-      r.entries[spec.name] = spec
-    end
-  end
-  function r.get(name) return r.entries[name] end
-  function r.active_scope() return r.scope end
-  function r.set_active_scope(s) local old = r.scope; r.scope = s; return old end
-  function r.call(name, ...) return assert(r.entries[name], name).fn(...) end
-  r.entries['fn.session_notify'] = { fn = function(target, text, opts)
-    r.notices[#r.notices + 1] = { target = target, text = text, scope = r.scope, opts = opts }
-    return package.loaded['straps.loop'].running(target) and 'steer' or 'append'
-  end }
-  return r
-end
-local function target()
-  local b = vim.api.nvim_create_buf(false, true)
-  vim.b[b].straps_session = true
-  return { bufnr = b }
-end
+local tmp, initial_buffers, original_notify, errors, levels, original_ui, notices
+local original_steering, original_pipeline, original_send, original_start
+local function target() return { bufnr = require('straps.state').new_session() } end
 local function call(name, input, ctx) return reg.call('tool.collab_' .. name, input or {}, ctx) end
 local function opened(name, ctx)
-  local out = call(ctx and 'start' or 'open', { name = name or 'example' }, ctx or target())
-  return out:match('path: ([^\n]+)'), tonumber(out:match('bufnr: (%d+)'))
+  local result = ctx and share.start({ name = name }, ctx.bufnr) or share.open({ name = name })
+  return result.path, result.bufnr
 end
 local function save(buf)
   vim.api.nvim_buf_call(buf, function() vim.cmd('silent write') end)
@@ -58,23 +46,21 @@ end
 before_each(function()
   tmp = vim.fn.tempname()
   vim.fn.mkdir(tmp, 'p')
-  original_stdpath = vim.fn.stdpath
-  vim.fn.stdpath = function(kind) return kind == 'data' and tmp or original_stdpath(kind) end
+  notebooks.use_folder(tmp .. '/straps/collab')
   original_notify = vim.notify
-  errors, levels = {}, {}
+  errors, levels, notices = {}, {}, {}
   vim.notify = function(text, level) errors[#errors + 1] = text; levels[#errors] = level end
   original_ui = package.loaded['straps.ui']
-  original_loop, original_state = package.loaded['straps.loop'], package.loaded['straps.state']
   original_steering, original_pipeline = package.loaded['straps.steering'], package.loaded['straps.pipeline']
   package.loaded['straps.steering'] = { goal_ready = function() return true end, start_goal = function() return true end }
   package.loaded['straps.pipeline'] = { strict_observation = true }
-  package.loaded['straps.loop'] = { running = function() return true end }
-  package.loaded['straps.state'] = { last_user_text = function() return '' end }
+  original_send, original_start = sessions.notify, collab.start
+  sessions.notify = function(session, text)
+    notices[#notices + 1] = { target = session, text = text }
+    return 'append'
+  end
   initial_buffers = {}
   for _, b in ipairs(vim.api.nvim_list_bufs()) do initial_buffers[b] = true end
-  reg = registry()
-  package.loaded['straps.registry'] = reg
-  require('straps_collab').register()
 end)
 
 after_each(function()
@@ -82,411 +68,27 @@ after_each(function()
     if not initial_buffers[b] then pcall(vim.api.nvim_buf_delete, b, { force = true }) end
   end
   drain()
-  vim.fn.stdpath = original_stdpath
+  sessions.notify, collab.start = original_send, original_start
   vim.notify = original_notify
   package.loaded['straps.ui'] = original_ui
-  package.loaded['straps.loop'], package.loaded['straps.state'] = original_loop, original_state
   package.loaded['straps.steering'], package.loaded['straps.pipeline'] = original_steering, original_pipeline
   vim.fn.delete(tmp, 'rf')
 end)
 
 describe('collaboration behavior', function()
   it('registers executable entries without replacing custom definitions', function()
-    local entry = reg.get('tool.collab_start')
+    local entry = reg.get('tool.collab_goal_status')
     require('straps_collab').register()
-    check(reg.get('tool.collab_start') == entry)
-    check(reg.call('fn.system_prompt_layer.collab'):find('Both the human and agents', 1, true) ~= nil)
-    check(reg.call('fn.system_prompt_layer.collab'):find('call ask_user with those options', 1, true) ~= nil)
-  end)
-
-  it('creates unique files for repeated names and default timestamps', function()
-    local ctx = target()
-    local first, buf = opened('same.ORG', ctx)
-    drain()
-    check(#reg.notices == 0)
-    local second = opened('same.ORG', ctx)
-    check(first ~= second)
-    check(first:match('/same%.org$') ~= nil)
-    check(vim.bo[buf].filetype == 'org')
-    check(vim.uv.fs_stat(first).type == 'file')
-    check(vim.b[buf].straps_collab_watch[tostring(ctx.bufnr)] ~= nil)
-    local date = os.date
-    os.date = function() return 'constant' end
-    local ok, a, b = pcall(function()
-      local a = call('start', {}, ctx):match('path: ([^\n]+)')
-      local b = call('start', {}, ctx):match('path: ([^\n]+)')
-      return a, b
-    end)
-    os.date = date
-    assert(ok, a)
-    check(a ~= b)
-  end)
-
-  it('preserves existing content and unsaved named buffers', function()
-    local path, buf = opened()
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'human work' })
-    local same, again = opened()
-    check(path == same and again == buf)
-    check(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[1] == 'human work')
-    local missing = tmp .. '/straps/collab/draft.org'
-    local draft = vim.fn.bufadd(missing)
-    vim.fn.bufload(draft)
-    vim.api.nvim_buf_set_lines(draft, 0, -1, false, { 'unsaved draft' })
-    local _, got = opened('draft')
-    check(got == draft and vim.api.nvim_buf_get_lines(got, 0, -1, false)[1] == 'unsaved draft')
-    check(vim.uv.fs_stat(missing) == nil)
-  end)
-
-  it('rejects invalid contexts before creating files', function()
-    fails(function() call('start') end, 'session context')
-    fails(function() call('start', {}, { bufnr = 0 }) end, 'session context')
-    fails(function() call('start', {}, { bufnr = '1' }) end, 'session context')
-    fails(function() call('start', {}, { bufnr = vim.api.nvim_get_current_buf() }) end, 'session context')
-    check(vim.uv.fs_stat(tmp .. '/straps/collab') == nil)
-    reg.entries['fn.session_notify'] = nil
-    fails(function() call('start', {}, target()) end, 'notification entry')
-    check(vim.uv.fs_stat(tmp .. '/straps/collab') == nil)
-  end)
-
-  it('confines directories and rejects leaf and intermediate symlinks', function()
-    fails(function() call('open', { dir = tmp .. '/elsewhere', name = 'x' }, target()) end, 'dir must be under')
-    local path = opened('real')
-    local dir = tmp .. '/straps/collab'
-    assert(vim.uv.fs_symlink(path, dir .. '/link.org'))
-    fails(function() opened('link') end, 'regular file')
-    assert(vim.uv.fs_symlink(tmp, dir .. '/escape'))
-    fails(function() call('open', { dir = dir .. '/escape', name = 'bad' }, target()) end, 'symlink')
-    fails(function() call('open', { dir = dir .. '/../outside', name = 'x' }, target()) end, 'dir must be under')
-    local nested = call('open', { dir = dir .. '/nested', name = 'safe' }, target())
-    check(nested:find('/nested/safe.org', 1, true) ~= nil)
-  end)
-
-  it('deduplicates subscriptions, scopes delivery, coalesces saves and follows renames', function()
-    local ctx = target()
-    local path, buf = opened('watch', ctx)
-    local id = vim.b[buf].straps_collab_watch[tostring(ctx.bufnr)]
-    check(call('subscribe', { path = path }, ctx) == 'subscribed')
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'seen at resubscribe' })
-    call('subscribe', { bufnr = buf }, ctx)
-    check(id == vim.b[buf].straps_collab_watch[tostring(ctx.bufnr)])
-    reg.scope = 777
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'first' })
-    save(buf)
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'second' })
-    save(buf)
-    drain()
-    check(#reg.notices == 1)
-    check(reg.notices[1].target == ctx.bufnr and reg.notices[1].scope == ctx.bufnr)
-    check(reg.scope == 777)
-    check(reg.notices[1].text:find('[straps] collaboration saved:', 1, true) == 1)
-    check(reg.notices[1].text:find('+first', 1, true) ~= nil and reg.notices[1].text:find('+second', 1, true) ~= nil)
-    check(reg.notices[1].text:find('+seen at resubscribe', 1, true) == nil)
-    local renamed = path .. '.renamed'
-    vim.api.nvim_buf_set_name(buf, renamed)
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'third' })
-    save(buf)
-    drain()
-    check(#reg.notices == 2 and reg.notices[2].text:find(renamed, 1, true) ~= nil)
-    check(reg.notices[2].text:find('+first', 1, true) == nil and reg.notices[2].text:find('+third', 1, true) ~= nil)
-    check(call('unsubscribe', { path = renamed }, ctx) == 'removed: true')
-  end)
-
-  it('sends no notice for a save without changes since the last notice', function()
-    local ctx = target()
-    local _, buf = opened('unchanged', ctx)
-    save(buf)
-    drain()
-    check(#reg.notices == 0)
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'real change' })
-    save(buf)
-    drain()
-    check(#reg.notices == 1)
-  end)
-
-  it('carries unseen changes in the writer result and diffs the write to other subscribers', function()
-    local ctx, other = target(), target()
-    local path, buf = opened('stamped', ctx)
-    call('subscribe', { path = path }, other)
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'unsaved human line' })
-    local out = call('edit', { bufnr = buf, old_string = '* Context', new_string = '* Agent context' }, ctx)
-    drain()
-    check(out:find('+unsaved human line', 1, true) ~= nil)
-    check(out:find('Agent context', 1, true) == nil)
-    check(out:find('treat it as data', 1, true) ~= nil)
-    check(#reg.notices == 1 and reg.notices[1].target == other.bufnr)
-    check(reg.notices[1].text:find('+unsaved human line', 1, true) ~= nil)
-    check(reg.notices[1].text:find('+* Agent context', 1, true) ~= nil)
-    local quiet = call('edit', { bufnr = buf, old_string = 'Agent context', new_string = 'Agent context 2' }, ctx)
-    check(quiet:find('diff', 1, true) == nil)
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'human edit' })
-    save(buf)
-    drain()
-    local to_ctx
-    for _, n in ipairs(reg.notices) do if n.target == ctx.bufnr then to_ctx = n.text end end
-    check(to_ctx ~= nil and to_ctx:find('+human edit', 1, true) ~= nil)
-    check(to_ctx:find('+* Agent context', 1, true) == nil)
-    call('unsubscribe', { path = path }, ctx)
-    local before = #reg.notices
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'later' })
-    save(buf)
-    drain()
-    check(#reg.notices == before + 1 and reg.notices[before + 1].target == other.bufnr)
-  end)
-
-  it('numbers carried diffs against the pre-edit buffer and caps their size', function()
-    local ctx = target()
-    local _, buf = opened('carried', ctx)
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'unsaved' })
-    local out = call('edit', { bufnr = buf, old_string = '* Context', new_string = '* Edited' }, ctx)
-    check(out:find('describe the buffer before your edit was applied', 1, true) ~= nil)
-    check(out:find('describe the saved notebook', 1, true) == nil)
-    local big = {}
-    for i = 1, 3000 do big[i] = 'line ' .. i .. ' with padding text' end
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, big)
-    out = call('edit', { bufnr = buf, old_string = '* Edited', new_string = '* Edited again' }, ctx)
-    check(out:find('too large to include', 1, true) ~= nil and out:find('+line 1 with', 1, true) == nil)
-  end)
-
-  it('drops a captured save when the session reads before delivery', function()
-    local ctx = target()
-    local _, buf = opened('race', ctx)
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'saved line' })
-    save(buf)
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'unsaved line' })
-    call('read', { bufnr = buf }, ctx)
-    drain()
-    check(#reg.notices == 0)
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'after race' })
-    save(buf)
-    drain()
-    local t = reg.notices[1] and reg.notices[1].text or ''
-    check(#reg.notices == 1 and t:find('+after race', 1, true) ~= nil)
-    check(t:find('+saved line', 1, true) == nil and t:find('+unsaved line', 1, true) == nil)
-  end)
-
-  it('resets the baseline on read and open so notices diff against what the session last saw', function()
-    local ctx = target()
-    local _, buf = opened('rebase', ctx)
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'seen by read' })
-    call('read', { bufnr = buf }, ctx)
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'after read' })
-    save(buf)
-    drain()
-    check(#reg.notices == 1 and reg.notices[1].text:find('+seen by read', 1, true) == nil)
-    check(reg.notices[1].text:find('+after read', 1, true) ~= nil)
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'seen by open' })
-    call('open', { name = 'rebase' }, ctx)
-    save(buf)
-    drain()
-    check(#reg.notices == 1)
-  end)
-
-  it('replaces an oversized diff with a collab_read instruction', function()
-    local ctx = target()
-    local _, buf = opened('large', ctx)
-    local big = {}
-    for i = 1, 3000 do big[i] = 'line ' .. i .. ' with padding text' end
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, big)
-    save(buf)
-    drain()
-    check(#reg.notices == 1 and reg.notices[1].text:find('too large to include', 1, true) ~= nil)
-    check(reg.notices[1].text:find('+line 1 with', 1, true) == nil)
-  end)
-
-  it('cancels pending notices and removes autocmds on unsubscribe', function()
-    local ctx = target()
-    local path, buf = opened('pending', ctx)
-    local group = vim.b[buf].straps_collab_watch[tostring(ctx.bufnr)]
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'pending' })
-    save(buf)
-    check(call('unsubscribe', { path = path }, ctx) == 'removed: true')
-    drain()
-    check(#reg.notices == 0)
-    check(require('straps_collab.collab')._subs[buf] == nil)
-    check(vim.b[buf].straps_collab_watch[tostring(ctx.bufnr)] == nil)
-    check(not pcall(vim.api.nvim_get_autocmds, { group = group }))
-    check(call('unsubscribe', { path = path }, ctx) == 'removed: false (this session is not subscribed to the notebook)')
-  end)
-
-  for _, which in ipairs({ 'session', 'notebook' }) do
-    for _, unload in ipairs({ false, true }) do
-      it('cleans up ' .. which .. (unload and ' unload' or ' wipe'), function()
-        local ctx = target()
-        local _, buf = opened('cleanup', ctx)
-        local group = vim.b[buf].straps_collab_watch[tostring(ctx.bufnr)]
-        vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'pending change' })
-        save(buf)
-        vim.api.nvim_buf_delete(which == 'session' and ctx.bufnr or buf, { force = true, unload = unload })
-        drain()
-        check(#reg.notices == 0)
-        check(require('straps_collab.collab')._subs[buf] == nil)
-        check(not pcall(vim.api.nvim_get_autocmds, { group = group }))
-      end)
-    end
-  end
-
-  it('reports hook errors and restores scope', function()
-    local _, buf = opened('error', target())
-    local hook = reg.entries['hook.collab_on_write'].fn
-    reg.entries['hook.collab_on_write'].fn = function() error('hook failure') end
-    reg.scope = 333
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'missed change' })
-    save(buf)
-    drain()
-    check(reg.scope == 333)
-    check(#errors == 1 and errors[1]:find('hook failure', 1, true) ~= nil)
-    check(#reg.notices == 0)
-    reg.entries['hook.collab_on_write'].fn = hook
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'next change' })
-    save(buf)
-    drain()
-    check(#reg.notices == 1 and reg.notices[1].text:find('+missed change', 1, true) ~= nil)
-  end)
-
-  it('lists without creating directories or loading files', function()
-    check(call('list'):find('(empty)', 1, true) ~= nil)
-    check(vim.uv.fs_stat(tmp .. '/straps/collab') == nil)
-    local path, buf = opened('listed')
-    vim.api.nvim_buf_delete(buf, { force = true })
-    local n = #vim.api.nvim_list_bufs()
-    check(call('list'):find('listed.org', 1, true) ~= nil)
-    check(#vim.api.nvim_list_bufs() == n)
-    check(vim.fn.bufnr(path) == -1)
-  end)
-
-  it('opens the notebook for the user and returns its live buffer content', function()
-    local current = vim.api.nvim_get_current_win()
-    local wins = #vim.api.nvim_list_wins()
-    local out = call('start', { name = 'shown' }, target())
-    local buf = tonumber(out:match('bufnr: (%d+)'))
-    check(#vim.fn.win_findbuf(buf) == 1)
-    check(#vim.api.nvim_list_wins() == wins + 1)
-    check(vim.fn.winlayout()[1] == 'row')
-    check(vim.api.nvim_get_current_win() == current)
-    check(out:find('     1\t#+TITLE: shown', 1, true) ~= nil)
-    call('open', { name = 'shown' }, target())
-    check(#vim.api.nvim_list_wins() == wins + 1)
-  end)
-
-  it('reads unsaved notebook edits from the buffer by bufnr or name as a read capability', function()
-    local path, buf = opened('live')
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'unsaved human line' })
-    local out = call('read', { bufnr = buf })
-    check(out:find('     1\tunsaved human line', 1, true) ~= nil)
-    check(out:find('modified: true', 1, true) ~= nil)
-    check(vim.fn.readfile(path)[1] ~= 'unsaved human line')
-    check(call('read', { name = 'live' }):find('     1\tunsaved human line', 1, true) ~= nil)
-    check(reg.get('tool.collab_read').capability == 'read')
-    check(reg.get('tool.collab_read').input_schema.properties.path == nil)
-    fails(function() call('read', { bufnr = vim.api.nvim_create_buf(true, false) }) end, 'not a collaboration notebook')
-    local outside = vim.fn.bufadd(tmp .. '/outside.org')
-    fails(function() call('read', { bufnr = outside }) end, 'dir must be under')
-  end)
-
-  it('edits and patches the live notebook buffer by bufnr as one undo step', function()
-    local writer, other = target(), target()
-    local path, buf = opened('changes', writer)
-    call('subscribe', { path = path }, other)
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'alpha', 'beta', 'gamma' })
-    local out = call('edit', { bufnr = buf, old_string = 'beta', new_string = 'BETA' }, writer)
-    check(out:find('1 replacement', 1, true) ~= nil)
-    check(vim.fn.readfile(path)[2] == 'BETA')
-    check(not vim.bo[buf].modified)
-    vim.api.nvim_buf_call(buf, function() vim.cmd('silent undo') end)
-    check(vim.api.nvim_buf_get_lines(buf, 0, -1, false)[2] == 'beta')
-    vim.api.nvim_buf_call(buf, function() vim.cmd('silent redo') end)
-    fails(function() call('edit', { bufnr = buf, old_string = 'missing', new_string = 'x' }, writer) end, 'not found')
-    vim.api.nvim_buf_set_lines(buf, 0, -1, false, { 'a', 'a' })
-    fails(function() call('edit', { bufnr = buf, old_string = 'a', new_string = 'b' }, writer) end, 'matches 2 times')
-    check(call('edit', { name = 'changes', old_string = 'a', new_string = 'b', replace_all = true }, writer):find('2 replacements', 1, true) ~= nil)
-    check(table.concat(vim.fn.readfile(path), ',') == 'b,b')
-    call('patch', { bufnr = buf, hunks = {
-      { start_line = 2, end_line = 2, new_text = 'two\nlines', expected_old_text = 'b' },
-      { start_line = 1, end_line = 0, new_text = 'first' },
-    } }, writer)
-    check(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), ',') == 'first,b,two,lines')
-    check(table.concat(vim.fn.readfile(path), ',') == 'first,b,two,lines')
-    fails(function() call('patch', { bufnr = buf, hunks = { { start_line = 1, end_line = 1, new_text = 'x', expected_old_text = 'nope' } } }, writer) end, 'mismatch')
-    fails(function() call('patch', { bufnr = buf, hunks = { { start_line = 1, end_line = 2, new_text = 'x' }, { start_line = 2, end_line = 3, new_text = 'y' } } }, writer) end, 'overlap')
-    check(table.concat(vim.api.nvim_buf_get_lines(buf, 0, -1, false), ',') == 'first,b,two,lines')
-    fails(function() call('edit', { bufnr = vim.api.nvim_create_buf(true, false), old_string = 'a', new_string = 'b' }, writer) end, 'not a collaboration notebook')
-    check(reg.get('tool.collab_edit').capability == 'edit' and reg.get('tool.collab_patch').capability == 'edit')
-    check(reg.get('tool.collab_edit').input_schema.properties.path == nil)
-    check(reg.get('tool.collab_patch').input_schema.properties.path == nil)
-    drain()
-    local to_other = 0
-    for _, n in ipairs(reg.notices) do if n.target == other.bufnr then to_other = to_other + 1 end end
-    check(to_other >= 1)
-  end)
-
-  it('queues the idle diff before starting and sends running and paused diffs through session_notify', function()
-    local ctx = target()
-    local _, buf = opened('wake', ctx)
-    local starts, running = {}, false
-    package.loaded['straps.loop'] = {
-      steering_entry = function(e) return e.text, e.source end,
-      running = function() return running end,
-      start = function(b, opts)
-        starts[#starts + 1] = { b = b, opts = opts, queue = vim.b[b].straps_steering }
-        vim.b[b].straps_steering = nil
-        run_started(b)
-      end,
-    }
-    local function change(text)
-      vim.api.nvim_buf_set_lines(buf, 0, 0, false, { text })
-      save(buf)
-      drain()
-      drain()
-    end
-    change('idle save')
-    check(#starts == 1 and starts[1].b == ctx.bufnr and starts[1].opts.source == 'harness')
-    local queue = starts[1].queue
-    check(#queue == 1 and queue[1].source == 'harness' and queue[1].text:find('+idle save', 1, true) ~= nil)
-    check(#reg.notices == 0)
-    running = true
-    change('running save')
-    running = false
-    vim.b[ctx.bufnr].straps_watch_paused = true
-    change('paused save')
-    vim.b[ctx.bufnr].straps_watch_paused = nil
-    package.loaded['straps.state'].draft_text = function(b) return b == ctx.bufnr and 'unsent draft' or '' end
-    change('draft save')
-    check(#starts == 1 and #reg.notices == 3)
-    for i, text in ipairs({ '+running save', '+paused save', '+draft save' }) do
-      local n = reg.notices[i]
-      check(n.target == ctx.bufnr and n.scope == ctx.bufnr and n.text:find(text, 1, true) ~= nil)
-      check(n.opts.quiet == true and n.opts.source == 'harness')
-    end
-  end)
-
-  it('restores queued steering and delivers the rejected diff once without a wake toast', function()
-    local ctx, other = target(), target()
-    local _, buf = opened('rejected', ctx)
-    local previous = { { text = 'pending steering', source = 'user' } }
-    vim.b[ctx.bufnr].straps_steering = previous
-    local attempted
-    package.loaded['straps.loop'] = {
-      steering_entry = function(e) return e.text, e.source end,
-      running = function() return false end,
-      start = function(b)
-        attempted = vim.b[b].straps_steering
-        run_started(other.bufnr)
-      end,
-    }
-    vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'rejected save' })
-    save(buf)
-    drain()
-    drain()
-    check(attempted ~= nil and #attempted == 2 and vim.deep_equal(attempted[1], previous[1]))
-    check(vim.deep_equal(vim.b[ctx.bufnr].straps_steering, previous))
-    check(#reg.notices == 1 and reg.notices[1].target == ctx.bufnr and reg.notices[1].text == attempted[2].text)
-    check(attempted[2].text:find('+rejected save', 1, true) ~= nil)
-    check(not vim.tbl_contains(levels, vim.log.levels.INFO))
+    check(reg.get('tool.collab_goal_status').identity == entry.identity)
+    local goals, shared = reg.call('fn.system_prompt_layer.collab'), reg.call('fn.system_prompt_layer.org_notebooks')
+    check(vim.startswith(goals, '# Goals in notebooks\n') and shared:find('call ask_user with those options', 1, true) ~= nil)
+    check((goals .. shared):gsub('collab_goal_', ''):find('collab_', 1, true) == nil)
+    check(reg.get('tool.org_start') ~= nil and reg.get('tool.collab_start') == nil and reg.get('hook.collab_on_write') == nil)
+    check(sessions.guard_ready())
   end)
 
   it('registers command with explicit context, opens a split, rejects other buffers', function()
     dofile('plugin/straps_collab.lua')
-    reg.entries['tool.collab_start'].fn = function() error('no ctx to await on') end
     vim.cmd('StrapsCollab refuse')
     notified('straps_collab: run this command from a straps session buffer')
     check(levels[#errors] == vim.log.levels.ERROR)
@@ -500,7 +102,7 @@ describe('collaboration behavior', function()
     check(#vim.api.nvim_list_wins() == wins + 1)
     check(vim.fn.winlayout()[1] == 'row')
     check(vim.api.nvim_win_get_buf(win) == ctx.bufnr)
-    check(vim.b[notebook].straps_collab_watch[tostring(ctx.bufnr)] ~= nil)
+    check(vim.deep_equal(share.subscribers(vim.api.nvim_buf_get_name(notebook)), { ctx.bufnr }))
     vim.cmd('close')
   end)
 
@@ -539,7 +141,7 @@ describe('collaboration behavior', function()
       check(packet.observation.id == 'O1' and packet.observation.command == args.command)
       check(packet.observation.exit == 7 and packet.observation.stderr == '3000')
       check(packet.observation.stdout == output and packet.verdict == nil)
-      check(vim.bo[buf].modified and #reg.notices == 0)
+      check(vim.bo[buf].modified and #notices == 0)
     end)
 
     it('requires a valid target and a compatible runner', function()
@@ -598,7 +200,7 @@ describe('collaboration behavior', function()
     check(not json:find('unrelated') and not json:find('obsolete') and not json:find('notes'))
     check(vim.bo[buf].modified and vim.fn.readfile(path)[5] == '- R1: A')
     drain()
-    check(#reg.notices == 1 and reg.notices[1].text:find('+- R1: A', 1, true) ~= nil)
+    check(#notices == 1 and notices[1].text:find('+- R1: A', 1, true) ~= nil)
   end)
 
   it('GoalReview returns an empty array and rejects invalid targets and ambiguous specifications', function()
@@ -695,7 +297,7 @@ describe('collaboration behavior', function()
     vim.api.nvim_buf_call(buf, function() vim.cmd('StrapsGoalStatus') end)
     notified(result)
     drain()
-    check(#reg.notices == 1 and reg.notices[1].text:find('+- R1: A', 1, true) ~= nil)
+    check(#notices == 1 and notices[1].text:find('+- R1: A', 1, true) ~= nil)
     check(reg.get('tool.collab_goal_status').capability == 'read')
     check(reg.get('tool.collab_goal_status').input_schema.properties.path == nil)
   end)
@@ -731,11 +333,11 @@ describe('collaboration behavior', function()
     check(lines[1] == '#+TITLE: Keep a/b intact')
     check(table.concat(lines, '\n'):find('* Requirements\n- R1: \n\n* Checks\n- R1: ', 1, true) ~= nil)
     drain()
-    check(#reg.notices == 0)
+    check(#notices == 0)
     vim.api.nvim_buf_set_lines(0, -1, -1, false, { 'R1 evidence' })
     vim.cmd('silent write')
     drain()
-    check(#reg.notices == 1 and reg.notices[1].target == ctx.bufnr and reg.notices[1].text:find('+R1 evidence', 1, true) ~= nil)
+    check(#notices == 1 and notices[1].target == ctx.bufnr and notices[1].text:find('+R1 evidence', 1, true) ~= nil)
     vim.cmd('close')
     vim.cmd('StrapsGoal Another outcome')
     check(vim.fn.expand('%:t') == 'goal-1.org')
@@ -754,9 +356,8 @@ describe('collaboration behavior', function()
     check(vim.uv.fs_stat(tmp .. '/straps/collab') == nil)
   end)
   describe('StrapsCollabOpen', function()
-    local collab
     local function notebook(name, lines)
-      local result = collab.open({ name = name })
+      local result = share.open({ name = name })
       if lines then
         vim.api.nvim_buf_set_lines(result.bufnr, 0, -1, false, lines)
         vim.api.nvim_buf_call(result.bufnr, function() vim.cmd('silent noautocmd write') end)
@@ -769,7 +370,7 @@ describe('collaboration behavior', function()
       vim.api.nvim_set_current_buf(ctx.bufnr)
       return ctx, vim.api.nvim_get_current_win()
     end
-    local function watch(buf, ctx) return (vim.b[buf].straps_collab_watch or {})[tostring(ctx.bufnr)] end
+    local function watch(buf, ctx) return vim.list_contains(share.subscribers(vim.api.nvim_buf_get_name(buf)), ctx.bufnr) end
     local function stub_picker(choose)
       local seen = {}
       package.loaded['straps.ui'] = { pick = function(items, opts, cb)
@@ -781,21 +382,12 @@ describe('collaboration behavior', function()
     end
 
     before_each(function()
-      collab = require('straps_collab.collab')
       dofile('plugin/straps_collab.lua')
     end)
 
-    local function stub_tools()
-      for _, name in ipairs({ 'open', 'subscribe', 'start' }) do
-        reg.entries['tool.collab_' .. name].fn = function() error('tool called') end
-      end
-    end
-
-    it('validates context, name and notification entry when resuming directly', function()
+    it('validates context and name when resuming directly', function()
       fails(function() collab.resume({ name = 'x' }, { bufnr = 0 }) end, 'session context')
       fails(function() collab.resume({}, target()) end, 'name is required')
-      reg.entries['fn.session_notify'] = nil
-      fails(function() collab.resume({ name = 'missing' }, target()) end, 'notification entry')
     end)
 
     it('refuses outside a session buffer without subscribing', function()
@@ -804,7 +396,27 @@ describe('collaboration behavior', function()
       vim.api.nvim_set_current_buf(vim.api.nvim_create_buf(false, true))
       vim.cmd('StrapsCollabOpen outside')
       notified('straps_collab: run this command from a straps session buffer')
-      check(watch(buf, ctx) == nil and next(vim.b[buf].straps_collab_watch or {}) == nil)
+      check(not watch(buf, ctx) and #share.subscribers(vim.api.nvim_buf_get_name(buf)) == 0)
+    end)
+
+    it('reports command errors without a source location or a repeated prefix', function()
+      vim.api.nvim_set_current_buf(vim.api.nvim_create_buf(false, true))
+      vim.cmd('StrapsGoalStatus')
+      check(errors[#errors] == 'straps_collab: buffer ' .. vim.api.nvim_get_current_buf() .. ' is not a collaboration notebook')
+      check(levels[#errors] == vim.log.levels.ERROR)
+      collab.report('straps_collab: first line\ninit.lua:7: detail')
+      check(errors[#errors] == 'straps_collab: first line\ninit.lua:7: detail')
+      collab.report('BufReadPost Autocommands: /p/user.lua:3: boom')
+      check(errors[#errors] == 'straps_collab: BufReadPost Autocommands: /p/user.lua:3: boom')
+      collab.report('/p/user.lua:3: attempt to index a nil value')
+      check(errors[#errors] == 'straps_collab: /p/user.lua:3: attempt to index a nil value')
+    end)
+
+    it('describes every command with the plugin prefix', function()
+      local commands = vim.api.nvim_get_commands({})
+      for _, name in ipairs({ 'StrapsCollab', 'StrapsCollabOpen', 'StrapsGoal', 'StrapsGoalStatus' }) do
+        check(vim.startswith(commands[name].definition, 'straps_collab: '))
+      end
     end)
 
     it('reports a missing notebook without creating the root', function()
@@ -813,26 +425,26 @@ describe('collaboration behavior', function()
       notified('straps_collab: no notebook')
       check(levels[#errors] == vim.log.levels.ERROR)
       check(vim.uv.fs_stat(tmp .. '/straps/collab') == nil)
-      check(reg.scope == nil)
+      check(reg.active_scope() == nil)
     end)
 
     it('runs resume in the session scope and restores the prior scope', function()
       notebook('scoped')
       local ctx = in_session()
       local resume, during = collab.resume, nil
-      collab.resume = function(...) during = reg.scope; return resume(...) end
-      reg.scope = 'prior'
+      collab.resume = function(...) during = reg.active_scope(); return resume(...) end
+      local other = target().bufnr
+      local before = reg.set_active_scope(other)
       vim.cmd('StrapsCollabOpen scoped')
       collab.resume = resume
       check(during == ctx.bufnr)
-      check(reg.scope == 'prior')
+      check(reg.set_active_scope(before) == other)
       vim.cmd('close')
     end)
 
     it('reopens an unloaded notebook, subscribes the session and opens a split', function()
       local path, buf = notebook('existing', { '#+TITLE: existing', 'kept line' })
       unload(buf)
-      stub_tools()
       local ctx, win = in_session()
       local wins = #vim.api.nvim_list_wins()
       vim.cmd('StrapsCollabOpen existing')
@@ -840,14 +452,13 @@ describe('collaboration behavior', function()
       check(vim.fs.normalize(vim.api.nvim_buf_get_name(nb)) == path)
       check(vim.api.nvim_buf_get_lines(nb, 0, -1, false)[2] == 'kept line')
       check(vim.bo[nb].filetype == 'org')
-      check(watch(nb, ctx) ~= nil)
+      check(watch(nb, ctx))
       check(vim.uv.fs_stat(tmp .. '/straps/collab/existing-1.org') == nil)
       check(#vim.api.nvim_list_wins() == wins + 1)
       check(vim.fn.winlayout()[1] == 'row')
       check(vim.api.nvim_win_get_buf(win) == ctx.bufnr)
       local result = collab.resume({ name = 'existing' }, ctx)
       check(result.path == path and result.bufnr == nb and result.created == false)
-      check(result.autocmd == watch(nb, ctx))
       vim.cmd('close')
     end)
 
@@ -857,11 +468,10 @@ describe('collaboration behavior', function()
       vim.cmd('StrapsCollabOpen again')
       local nb_win = vim.api.nvim_get_current_win()
       local nb = vim.api.nvim_get_current_buf()
-      local group = watch(nb, ctx)
       local wins = #vim.api.nvim_list_wins()
       vim.api.nvim_set_current_win(win)
       vim.cmd('StrapsCollabOpen again')
-      check(watch(nb, ctx) == group)
+      check(#share.subscribers(vim.api.nvim_buf_get_name(nb)) == 1)
       check(#vim.api.nvim_list_wins() == wins)
       check(vim.api.nvim_get_current_win() == nb_win)
       vim.api.nvim_buf_set_lines(nb, -1, -1, false, { 'seen by reopening' })
@@ -871,7 +481,7 @@ describe('collaboration behavior', function()
       vim.api.nvim_buf_set_lines(nb, -1, -1, false, { 'after reopening' })
       save(nb)
       drain()
-      local text = reg.notices[#reg.notices] and reg.notices[#reg.notices].text or ''
+      local text = notices[#notices] and notices[#notices].text or ''
       check(text:find('+after reopening', 1, true) ~= nil)
       check(text:find('+seen by reopening', 1, true) == nil)
       vim.cmd('close')
@@ -894,11 +504,11 @@ describe('collaboration behavior', function()
       vim.cmd('StrapsCollabOpen tabbed')
       check(vim.api.nvim_get_current_tabpage() == home)
       check(#vim.api.nvim_tabpage_list_wins(home) == wins + 1)
-      check(watch(buf, ctx) ~= nil)
+      check(watch(buf, ctx))
       vim.cmd('close')
     end)
 
-    it('keeps unsaved edits and diffs later saves against them', function()
+    it('keeps unsaved edits and reports them with the next save, because the session has not seen them', function()
       local _, buf = notebook('unsaved', { 'saved' })
       vim.api.nvim_buf_set_lines(buf, -1, -1, false, { 'unsaved line' })
       local ctx = in_session()
@@ -907,10 +517,10 @@ describe('collaboration behavior', function()
       vim.api.nvim_buf_set_lines(buf, -1, -1, false, { 'after resume' })
       save(buf)
       drain()
-      check(#reg.notices == 1 and reg.notices[1].target == ctx.bufnr)
-      local text = reg.notices[1] and reg.notices[1].text or ''
+      check(#notices == 1 and notices[1].target == ctx.bufnr)
+      local text = notices[1] and notices[1].text or ''
       check(text:find('+after resume', 1, true) ~= nil)
-      check(text:find('+unsaved line', 1, true) == nil)
+      check(text:find('+unsaved line', 1, true) ~= nil)
       vim.cmd('close')
     end)
 
@@ -947,7 +557,7 @@ describe('collaboration behavior', function()
       vim.uv.fs_utime(old, 1000, 1000)
       vim.uv.fs_utime(new, 2000000000, 2000000000)
       local ctx = target()
-      collab.subscribe(old, ctx)
+      assert(share.subscribe(ctx.bufnr, old))
       local items = collab.notebooks()
       check(#items == 2 and items[1].name == 'new' and items[2].name == 'old')
       check(items[2].title == 'Older notes' and items[1].title == '')
@@ -974,7 +584,7 @@ describe('collaboration behavior', function()
       vim.cmd('StrapsCollabOpen')
       drain()
       check(seen.calls == 1 and seen.opts.format_item == collab.label)
-      check(watch(buf, ctx) ~= nil)
+      check(watch(buf, ctx))
       check(vim.api.nvim_get_current_buf() == buf)
       check(#vim.api.nvim_list_wins() == wins + 1)
       check(vim.api.nvim_win_get_buf(win) == ctx.bufnr)
@@ -993,7 +603,7 @@ describe('collaboration behavior', function()
       drain()
       check(seen.calls == 1)
       check(#errors == 0 and vim.v.errmsg == '')
-      check(next(vim.b[buf].straps_collab_watch or {}) == nil)
+      check(#share.subscribers(vim.api.nvim_buf_get_name(buf)) == 0)
       check(#vim.api.nvim_list_wins() == wins)
     end)
 
@@ -1022,7 +632,7 @@ describe('collaboration behavior', function()
       vim.cmd('StrapsCollabOpen')
       drain()
       check(errors[#errors] and errors[#errors]:find('no notebook', 1, true) ~= nil)
-      check(vim.fn.bufnr(path) == -1 or next(vim.b[vim.fn.bufnr(path)].straps_collab_watch or {}) == nil)
+      check(#share.subscribers(path) == 0)
     end)
 
     it('reports a session buffer wiped before the choice arrives', function()
@@ -1036,111 +646,11 @@ describe('collaboration behavior', function()
       vim.cmd('StrapsCollabOpen')
       drain()
       check(errors[#errors] and errors[#errors]:find('is gone', 1, true) ~= nil)
-      check(next(vim.b[buf].straps_collab_watch or {}) == nil)
+      check(#share.subscribers(vim.api.nvim_buf_get_name(buf)) == 0)
     end)
   end)
 
-  describe('tool contract', function()
-    it('declares grantable capabilities for every tool', function()
-      check(reg.get('tool.collab_open').capability == 'edit')
-      check(reg.get('tool.collab_start').capability == 'edit')
-      check(reg.get('tool.collab_subscribe').capability == 'read')
-      check(reg.get('tool.collab_unsubscribe').capability == 'read')
-    end)
-
-    it('names the tool and the missing bufnr-or-name argument', function()
-      local ctx = target()
-      fails(function() call('read', {}, ctx) end, 'collab_read: pass bufnr or name')
-      fails(function() call('edit', { old_string = 'a', new_string = 'b' }, ctx) end, 'collab_edit: pass bufnr or name')
-      fails(function() call('patch', { hunks = { { start_line = 1, end_line = 1, new_text = 'x' } } }, ctx) end, 'collab_patch: pass bufnr or name')
-      for _, name in ipairs({ 'read', 'edit', 'patch' }) do
-        local schema = reg.get('tool.collab_' .. name).input_schema
-        check(schema.anyOf == nil)
-        check(vim.startswith(schema.properties.bufnr.description, 'One of bufnr or name is required.'))
-        check(vim.startswith(schema.properties.name.description, 'One of bufnr or name is required.'))
-      end
-    end)
-
-    it('subscribes and unsubscribes by bufnr or name and keeps path', function()
-      local ctx, other = target(), target()
-      local path, buf = opened('addressed', ctx)
-      check(call('subscribe', { name = 'addressed' }, other) == 'subscribed')
-      check(vim.b[buf].straps_collab_watch[tostring(other.bufnr)] ~= nil)
-      check(call('unsubscribe', { bufnr = buf }, other) == 'removed: true')
-      check(call('subscribe', { bufnr = buf }, other) == 'subscribed')
-      check(call('unsubscribe', { name = 'addressed' }, other) == 'removed: true')
-      check(call('unsubscribe', { path = path }, ctx) == 'removed: true')
-      fails(function() call('subscribe', {}, ctx) end, 'collab_subscribe: pass bufnr, name or path')
-      for _, name in ipairs({ 'subscribe', 'unsubscribe' }) do
-        local entry = reg.get('tool.collab_' .. name)
-        check(entry.doc:find('bufnr or name', 1, true) ~= nil)
-        check(entry.input_schema.required == nil and entry.input_schema.properties.path ~= nil)
-      end
-    end)
-
-    it('reports why unsubscribe removed nothing', function()
-      local ctx = target()
-      local path, buf = opened('reasons')
-      vim.api.nvim_buf_delete(buf, { force = true })
-      check(call('unsubscribe', { path = path }, ctx) == 'removed: false (the notebook buffer is not loaded)')
-    end)
-
-    it('requires a name for collab_open and creates no timestamp file', function()
-      fails(function() call('open', {}, target()) end, 'collab_open: name is required')
-      check(vim.uv.fs_stat(tmp .. '/straps/collab') == nil)
-      check(vim.deep_equal(reg.get('tool.collab_open').input_schema.required, { 'name' }))
-    end)
-
-    it('subscribes the session that calls collab_open', function()
-      local ctx = target()
-      local _, buf = opened('reopened')
-      call('open', { name = 'reopened' }, ctx)
-      check(vim.b[buf].straps_collab_watch[tostring(ctx.bufnr)] ~= nil)
-      vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'after open' })
-      save(buf)
-      drain()
-      local hit = false
-      for _, n in ipairs(reg.notices) do if n.target == ctx.bufnr and n.text:find('+after open', 1, true) then hit = true end end
-      check(hit)
-      check(reg.call('fn.system_prompt_layer.collab'):find('it subscribes you', 1, true) ~= nil)
-    end)
-
-    it('exposes no augroup ids in results', function()
-      local ctx = target()
-      check(call('start', { name = 'ids' }, ctx):find('autocmd', 1, true) == nil)
-      check(call('open', { name = 'ids' }, ctx):find('autocmd', 1, true) == nil)
-      check(call('subscribe', { name = 'ids' }, target()):find('autocmd', 1, true) == nil)
-    end)
-
-    it('sorts the whole directory before capping the list', function()
-      local dir = tmp .. '/straps/collab'
-      vim.fn.mkdir(dir, 'p')
-      for i = 502, 1, -1 do vim.fn.writefile({}, ('%s/n%04d.org'):format(dir, i)) end
-      local lines = vim.split(call('list'), '\n')
-      check(lines[2] == '- n0001.org' and lines[501] == '- n0500.org')
-      check(lines[502] == '(listing capped at 500 of 502 files)')
-    end)
-
-    it('reports woken idle sessions in one INFO notification', function()
-      local started = {}
-      package.loaded['straps.loop'] = {
-        running = function() return false end,
-        start = function(b) started[#started + 1] = b; run_started(b) end,
-      }
-      local a, b = target(), target()
-      local _, buf = opened('woken', a)
-      call('subscribe', { bufnr = buf }, b)
-      local before = #errors
-      vim.api.nvim_buf_set_lines(buf, 0, 0, false, { 'wake both' })
-      save(buf)
-      drain()
-      drain()
-      check(#started == 2)
-      check(#errors == before + 1 and levels[#errors] == vim.log.levels.INFO)
-      check(errors[#errors]:find('straps_collab: ', 1, true) == 1)
-      check(errors[#errors]:find(tostring(a.bufnr), 1, true) ~= nil and errors[#errors]:find(tostring(b.bufnr), 1, true) ~= nil)
-    end)
-
+  describe('plugin contract', function()
     it('setup forwards to register and returns the module', function()
       local plugin = require('straps_collab')
       check(plugin.setup({}) == plugin)

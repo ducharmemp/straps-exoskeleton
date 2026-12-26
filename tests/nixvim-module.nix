@@ -27,6 +27,7 @@ let
     disabledPackages = disabled.extraPlugins == [ ];
     disabledLua = disabled.extraConfigLua == "";
     defaultPackage = map toString enabled.extraPlugins == [ (toString package) ];
+    orgDependency = map (plugin: plugin.pname) package.dependencies == [ "straps-org" ];
     enabledLua = enabled.extraConfigLua == registration;
     customPackage = map toString custom.extraPlugins == [ (toString pkgs.emptyDirectory) ];
     aliasPackages = map toString named.extraPlugins == map toString enabled.extraPlugins;
