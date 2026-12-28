@@ -10,6 +10,16 @@ if not notebooks.is_ready then
   describe('collaboration behavior', function() pending('set STRAPS_ROOT and STRAPS_ORG_ROOT') end)
   return
 end
+local scratch = vim.uv.fs_realpath(vim.fn.fnamemodify(vim.fn.tempname(), ':h'))
+local folders = { XDG_CONFIG_HOME = 'config', XDG_DATA_HOME = 'data', XDG_STATE_HOME = 'state', XDG_CACHE_HOME = 'cache' }
+folders.XDG_RUNTIME_DIR = 'run'
+for name, part in pairs(folders) do
+  vim.env[name] = scratch .. '/' .. part
+  vim.fn.mkdir(scratch .. '/' .. part, 'p', 448)
+end
+assert(vim.startswith(vim.fn.stdpath('config'), scratch), 'the tests must not read the real config folder')
+assert(vim.startswith(vim.fn.stdpath('data'), scratch), 'the tests must not touch the real data folder')
+assert(vim.startswith(vim.fn.stdpath('run'), scratch), 'the tests must not ask other Neovims')
 notebooks.load()
 require('straps').setup({ render = false })
 require('straps_collab').register()
@@ -328,7 +338,7 @@ describe('collaboration behavior', function()
     plugin.assessment_options = function() return { provider = 'openai', model = 'reviewer' } end
     vim.api.nvim_set_current_buf(ctx.bufnr)
     vim.cmd('StrapsGoal Keep a/b intact')
-    local path = tmp .. '/straps/collab/goal.org'
+    local path = tmp .. '/straps/collab/goal-keep-a-b-intact.org'
     local lines = vim.fn.readfile(path)
     check(lines[1] == '#+TITLE: Keep a/b intact')
     check(table.concat(lines, '\n'):find('* Requirements\n- R1: \n\n* Checks\n- R1: ', 1, true) ~= nil)
@@ -339,9 +349,15 @@ describe('collaboration behavior', function()
     drain()
     check(#notices == 1 and notices[1].target == ctx.bufnr and notices[1].text:find('+R1 evidence', 1, true) ~= nil)
     vim.cmd('close')
-    vim.cmd('StrapsGoal Another outcome')
-    check(vim.fn.expand('%:t') == 'goal-1.org')
-    vim.cmd('close')
+    local function check_name(outcome, expected)
+      vim.cmd('StrapsGoal ' .. outcome)
+      check(vim.fn.expand('%:t') == expected)
+      vim.cmd('close')
+    end
+    check_name('Keep a/b intact', 'goal-keep-a-b-intact-1.org')
+    check_name('...Another   outcome 2!', 'goal-another-outcome-2.org')
+    check_name(string.rep('a', 80), 'goal-' .. string.rep('a', 72) .. '.org')
+    check_name('?!', 'goal.org')
     check(reg.call('fn.system_prompt_layer.collab'):find('link its check and evidence by ID', 1, true) ~= nil)
   end)
 

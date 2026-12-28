@@ -6,9 +6,14 @@ questions, code changes and evidence. An extension for Straps (|straps|).
 License: MIT.
 
 The project name is straps-exoskeleton. Nix packages, the overlay attribute
-and the Nixvim module use straps-exoskeleton. The Lua module straps_collab,
-the commands :StrapsCollab and :StrapsCollabOpen, this help file and the
-straps-collab-* help tags keep the older name.
+and the Nixvim module use straps-exoskeleton. These keep the older name: the
+Lua module straps_collab, plugin/straps_collab.lua, the commands :StrapsCollab
+and :StrapsCollabOpen, the collab_goal_* tools, hook.collab_on_write,
+fn.system_prompt_layer.collab, `:checkhealth straps_collab`, the
+"straps_collab:" message prefix, the variable g:loaded_straps_collab, the
+default notebook folder stdpath('data')/straps/collab, the default notebook
+file name collab-<date>-<time>.org, the picker prompt "straps: open collab
+notebook", this help file and the straps-collab-* help tags.
 
 ==============================================================================
 CONTENTS                                              *straps-collab-contents*
@@ -49,7 +54,7 @@ and both use keys below <Leader>o by default.
 ==============================================================================
 2. REQUIREMENTS                                   *straps-collab-requirements*
 
-- Neovim 0.11 or newer.
+- Neovim 0.12 or newer, which straps-org needs.
 - Straps on 'runtimepath'.
 - straps-org on 'runtimepath'. Notebooks and goals do not work without it.
 
@@ -80,8 +85,8 @@ Unknown top-level keys warn.
 Passing a non-table argument raises an error. Registration adds the goal
 tools and fn.system_prompt_layer.collab, sets straps-org up if you did not,
 and adds its notebook tools and prompt text. It raises an error and adds
-nothing if straps-org is missing or too old, or if a session was opened
-before.
+nothing if straps-org is missing or too old, or if straps-org cannot set
+itself up (|straps-collab-straps-org|).
 
                                                     *straps-collab-straps-org*
 Setup of straps-org ~
@@ -223,8 +228,11 @@ that Straps runs before each agent tool call (|straps-guards|).
 :StrapsGoal {outcome}
     Create a notebook, subscribe the session and start work on a nonempty
     one-line outcome. Use |:StrapsCollab| to create a notebook without
-    starting a run. The filename starts at goal.org and takes a numeric
-    suffix on collision.
+    starting a run. For example, :StrapsGoal Fix login tests creates
+    goal-fix-login-tests.org. The command joins runs of ASCII letters and
+    digits with hyphens, lowercases the result and keeps up to 72 characters
+    after goal-. If no letters or digits remain, it uses goal.org. Duplicate
+    names take a numeric suffix. The title keeps the full outcome.
 
     Set a reviewer model first (|straps-collab-config|); without one, the
     command refuses to start.
@@ -510,7 +518,8 @@ collab_goal_assess {id, command, bufnr?, name?, dir?, timeout_ms?}
     results ask the agent to report the blocker and what would resolve it.
 
     The first unresolved result counts once it passes validation and the
-    tool result size limit, even if capture, pipe or a guard hides it.
+    tool result size limit, even if capture, pipe, tee, peek or a guard
+    hides it.
     Supported results and assessment errors leave the allowance unchanged.
     The advice grants no permissions and triggers no command or restart.
     The agent can stop before acting on it.
@@ -523,28 +532,14 @@ collab_goal_finish {bufnr, claim}
     |straps-collab-data| for the separate reviewer requests.
 
 ==============================================================================
-7. SAVE NOTIFICATIONS             *straps-collab-hooks* *hook.collab_on_write*
+7. SAVE NOTIFICATIONS                                    *straps-collab-hooks*
 
-straps-org sends the notices. Each subscriber receives one "[straps]" notice
-that lists the changed headings with their authors and then the diff of each
-change. The notice frames both as data, not instructions. The session's own
-changes are not in it. A diff over 20000 bytes is replaced by an instruction
-to call org_read. A save without changes sends no notice.
+straps-org sends the notices. |straps-org-notices| describes what a notice
+holds, when a notice starts a run and when the notices end.
+|hook.collab_on_write| describes the hook that can replace a notice's text.
 
-A save starts a run in an idle subscriber. A running agent receives the
-notice during its run. If you stopped the session or it holds an unsent
-draft, the session receives the notice without a new run. Notices start or
-steer a session at most five times until you write to it. When a save starts
-runs, one notification names the sessions.
-
-A subscription follows a notebook that gets a new name inside the notebook
-directory. It ends with the session buffer and with this Neovim process.
-
-A hook of your own with the name hook.collab_on_write still runs. It receives
-{buf, file, match, diff, text} and returns the notice text. An empty text
-sends nothing, and nil keeps the usual text. There is no default hook of this
-name. A hook that calls require('straps_collab.collab').frame_diff fails,
-because this function is gone; return args.text in its place.
+A hook that calls require('straps_collab.collab').frame_diff fails, because
+this function is gone; return args.text in its place.
 
 Permissions ~
 Notebook edits do not authorize commands and do not change permission
@@ -617,8 +612,8 @@ your settings.
 ==============================================================================
 10. DATA AND PRIVACY              *straps-collab-data* *straps-collab-privacy*
 
-straps-exoskeleton stores notebooks in `stdpath('data')/straps/collab`.
-Save notices put notebook diffs
+straps-org stores notebooks in the folder its `notebooks` option names, by
+default `stdpath('data')/straps/collab`. Save notices put notebook diffs
 into each subscribed session, and org_read, org_open and org_start return
 notebook content to the agent. collab_goal_status returns IDs,
 revisions, diagnostics and reference text. collab_goal_review returns the

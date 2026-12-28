@@ -5,6 +5,16 @@ local function check(value)
   if tonumber(os.getenv('GOAL_CF')) == count then value = not value end
   assert.is_true(value, 'goal assertion ' .. count)
 end
+local scratch = vim.uv.fs_realpath(vim.fn.fnamemodify(vim.fn.tempname(), ':h'))
+local folders = { XDG_CONFIG_HOME = 'config', XDG_DATA_HOME = 'data', XDG_STATE_HOME = 'state', XDG_CACHE_HOME = 'cache' }
+folders.XDG_RUNTIME_DIR = 'run'
+for name, part in pairs(folders) do
+  vim.env[name] = scratch .. '/' .. part
+  vim.fn.mkdir(scratch .. '/' .. part, 'p', 448)
+end
+assert(vim.startswith(vim.fn.stdpath('config'), scratch), 'the tests must not read the real config folder')
+assert(vim.startswith(vim.fn.stdpath('data'), scratch), 'the tests must not touch the real data folder')
+assert(vim.startswith(vim.fn.stdpath('run'), scratch), 'the tests must not ask other Neovims')
 local assess = require('straps_collab.assessment')
 local answer = '{"verdict":"supported","reason":"exit: 7","citations":[{"id":"O1","field":"exit","quote":"7"}]}'
 local obs = { exit = 7, stdout = 'observed', stderr = 'diagnostic' }

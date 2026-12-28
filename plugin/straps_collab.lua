@@ -85,7 +85,9 @@ vim.api.nvim_create_user_command('StrapsCollab', function(opts)
 end, { nargs = '?', desc = 'straps_collab: create a collaboration notebook and subscribe this session' })
 
 vim.api.nvim_create_user_command('StrapsGoal', function(opts)
-  create({ name = 'goal', outcome = vim.trim(opts.args) })
+  local outcome = vim.trim(opts.args)
+  local slug = outcome:lower():gsub('[^a-z0-9]+', '-'):gsub('^-', ''):sub(1, 72):gsub('-$', '')
+  create({ name = slug == '' and 'goal' or 'goal-' .. slug, outcome = outcome })
 end, { nargs = '*', desc = 'straps_collab: start work on a one-line outcome with a shared specification' })
 
 vim.api.nvim_create_user_command('StrapsGoalStatus', function()

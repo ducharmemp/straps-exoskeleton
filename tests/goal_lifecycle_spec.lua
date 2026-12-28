@@ -5,6 +5,16 @@ local function check(value)
   if tonumber(os.getenv('GOAL_CF')) == count then value = not value end
   assert.is_true(value, 'goal assertion ' .. count)
 end
+local scratch = vim.uv.fs_realpath(vim.fn.fnamemodify(vim.fn.tempname(), ':h'))
+local folders = { XDG_CONFIG_HOME = 'config', XDG_DATA_HOME = 'data', XDG_STATE_HOME = 'state', XDG_CACHE_HOME = 'cache' }
+folders.XDG_RUNTIME_DIR = 'run'
+for name, part in pairs(folders) do
+  vim.env[name] = scratch .. '/' .. part
+  vim.fn.mkdir(scratch .. '/' .. part, 'p', 448)
+end
+assert(vim.startswith(vim.fn.stdpath('config'), scratch), 'the tests must not read the real config folder')
+assert(vim.startswith(vim.fn.stdpath('data'), scratch), 'the tests must not touch the real data folder')
+assert(vim.startswith(vim.fn.stdpath('run'), scratch), 'the tests must not ask other Neovims')
 
 local request = '{"status":"request","command":"printf evidence","reason":"Read the report"}'
 local function supported()
@@ -160,7 +170,7 @@ describe('goal completion', function()
       vim.api.nvim_set_current_buf(ctx.bufnr)
       vim.cmd('StrapsGoal ' .. outcome)
       check(#launches == 0 and notice:find('session busy', 1, true) ~= nil)
-      check(vim.fn.filereadable(tmp .. '/straps/collab/goal.org') == 0)
+      check(vim.fn.filereadable(tmp .. '/straps/collab/goal-print-the-report.org') == 0)
       steering.goal_ready = function(buf) return buf == ctx.bufnr end
       vim.cmd('StrapsGoal ' .. outcome)
       check(#launches == 1 and launches[1].buf == ctx.bufnr and launches[1].limit == 2)
@@ -214,7 +224,7 @@ describe('goal completion', function()
         if context.context_prepare then return { model_entry = { input_limit = 200000 }, body = {} } end
         worker = worker + 1
         if worker == 2 then
-          notebook = vim.fn.bufnr(tmp .. '/straps/collab/goal.org')
+          notebook = vim.fn.bufnr(tmp .. '/straps/collab/goal-print-the-report.org')
           project = vim.uv.fs_realpath(vim.fn.getcwd(-1, -1))
           spec()
         end
@@ -300,7 +310,7 @@ describe('goal completion', function()
             worker = worker + 1
             if worker == 2 then
               continued = vim.json.encode(req.messages)
-              notebook = vim.fn.bufnr(tmp .. '/straps/collab/goal.org')
+              notebook = vim.fn.bufnr(tmp .. '/straps/collab/goal-print-the-report.org')
               project = vim.uv.fs_realpath(vim.fn.getcwd(-1, -1))
               spec()
             end

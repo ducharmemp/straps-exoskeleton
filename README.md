@@ -2,6 +2,8 @@
 
 Open shared Org-format notebooks that you and the agent both edit, for questions, code changes and evidence. An extension for [Straps](https://github.com/ducharmemp/straps).
 
+The Lua module, commands, health check and help file use the older names `straps_collab` and `straps-collab`; [Documentation](#documentation) lists every item that keeps it.
+
 ```org
 #+TITLE: retry-policy
 
@@ -18,17 +20,17 @@ Retry once, honoring Retry-After.
 
 Use a notebook to keep a question, its evidence and the decision in one file outside the transcript; the file stays after the session ends, and several sessions can subscribe to it. A notebook is a plain Org file that opens in a split window beside the session. Org is the outline format of Emacs Org mode. The example above shows an edited notebook; `:StrapsCollab` creates new notebooks from its own template. The notebook has no required headings, and both of you can write specifications and code in it.
 
-Starting or opening a notebook from a session subscribes that session to it. Each time you save changes to the notebook, every subscribed session receives a list of the changed headings and a diff (the lines added and removed since it last saw the notebook). Saving starts a run in each idle subscribed session, up to five times until you write to the session. `:help straps-collab-hooks` lists every case.
+Starting or opening a notebook from a session subscribes that session to it. Each time you save changes to the notebook, every subscribed session receives a list of the changed headings and a diff (the lines added and removed since it last saw the notebook). Saving starts a run in each idle subscribed session, up to five times until you write to the session. `:help straps-org-notices` in straps-org describes the notices.
 
 Straps sends the extension's tool definitions, tool results and prompt text to your session's provider. After you approve disclosure, `collab_goal_assess` and `collab_goal_challenge` send the title, scope, requirement and check to the configured reviewer in a separate request. An assessment adds the guarded command observation. A challenge adds your claim. **The reviewer can use a different provider from the session.** The verdict can quote command output back to the session's provider.
 
 `:StrapsGoal` asks before each reviewer request. Inspect the project path, specification, revisions, final answer and any command observations for secrets. A permission classifier can see the notebook buffer number and final answer before you approve disclosure.
 
-straps-exoskeleton stores notebooks as files in Neovim's data directory, `stdpath('data')/straps/collab`. Each diff a save delivers goes to the subscribed session's provider. Usage charges may apply to goal runs, reviews, assessments, challenges and each run a save starts. See `:help straps-collab-data`.
+straps-org stores notebooks as files in the folder its `notebooks` option names, by default `stdpath('data')/straps/collab` in Neovim's data directory. Each diff a save delivers goes to the subscribed session's provider. Usage charges may apply to goal runs, reviews, assessments, challenges and each run a save starts. See `:help straps-collab-data`.
 
 ## Requirements
 
-Neovim 0.11 or newer, Straps and [straps-org](https://github.com/ducharmemp/straps-org). straps-org holds the notebook files and tools.
+Neovim 0.12 or newer, Straps and [straps-org](https://github.com/ducharmemp/straps-org). straps-org holds the notebook files and tools.
 
 **Remove [orgmode.nvim](https://github.com/nvim-orgmode/orgmode) first.** It and straps-org both act on Org files and both use keys below `<Leader>o`.
 
@@ -60,7 +62,7 @@ A new notebook opens in a split and the session subscribes to its saves. Write i
 :StrapsGoal Keep session history intact after cancellation
 ```
 
-Check the outcome and project in `goal.org` (or its numbered variant). Review the agent’s requirements and checks. For example, pair `- R1: Late callbacks must leave history unchanged.` with `- R1: Deliver a callback after cancellation and compare history before and after.`
+The command names the notebook after the outcome. Check the outcome and project in `goal-keep-session-history-intact-after-cancellation.org` (or its numbered variant). Review the agent’s requirements and checks. For example, pair `- R1: Late callbacks must leave history unchanged.` with `- R1: Deliver a callback after cancellation and compare history before and after.`
 
 Read the review result after the agent’s answer. The reviewer must explain how fresh command output supports the outcome and each requirement and quote the evidence. Inspect the expanded command and timeout before approving each check. The reviewer can request up to two commands per attempt. Exoskeleton allows two further attempts by default. Use `:StrapsStop` to stop the run. Reopening the notebook does not resume review. See `:help :StrapsGoal` for session and Straps version requirements.
 
@@ -162,7 +164,7 @@ At the first start after the upgrade, Straps rewrites saved sessions that name t
 - **End of a subscription.** Deleting or unloading the notebook buffer does not end the notices. Use `org_unsubscribe`.
 - **Unsaved text.** Text that was unsaved at `:StrapsCollabOpen` is in the next notice.
 - **Runs.** Saves start up to five runs in a session until you write to it.
-- **Hook.** No default `hook.collab_on_write` exists. A hook of yours that calls `straps_collab.collab.frame_diff` fails, because this function is gone. Return `args.text` instead.
+- **Hook.** No default `hook.collab_on_write` exists; `:help hook.collab_on_write` in straps-org describes the hook. A hook of yours that calls `straps_collab.collab.frame_diff` fails, because this function is gone. Return `args.text` instead.
 - **Lua.** `straps_collab.collab` also lost `read`, `edit`, `patch`, `open`, `reopen`, `subscribe`, `unsubscribe`, `list`, `diff`, `rebase`, `present`, `describe`, `content`, `show` and `notebook_path`. `b:straps_collab_watch` and the `StrapsCollabDetach*` events are gone.
 - **Errors.** Some goal errors have no file and line before them. A missing notebook gives `straps_collab: ENOENT…`.
 - **Permissions.** A permission for `collab_edit` does not apply to `org_edit`. Permissions given in a prompt end with Neovim, so Straps asks again.
@@ -193,7 +195,7 @@ Set `assessment.openai.model`, `assessment.anthropic.model` or `assessment.llama
 
 `:help straps-exoskeleton` covers commands, tools, save notifications and the Nix package outputs. `:checkhealth straps_collab` checks registration and the reviewer model.
 
-The Nix packages, the overlay attribute and the Nixvim module use the project name, straps-exoskeleton. The Lua module `straps_collab`, the commands `:StrapsCollab` and `:StrapsCollabOpen`, and the help file `straps-collab.txt` keep an older name.
+The Nix packages, the overlay attribute and the Nixvim module use the project name, straps-exoskeleton. These keep an older name: the Lua module `straps_collab`, `plugin/straps_collab.lua`, the commands `:StrapsCollab` and `:StrapsCollabOpen`, the `collab_goal_*` tools, `hook.collab_on_write`, `fn.system_prompt_layer.collab`, `:checkhealth straps_collab`, the `straps_collab:` message prefix, the variable `vim.g.loaded_straps_collab`, the default notebook folder `stdpath('data')/straps/collab`, the default notebook file name `collab-<date>-<time>.org`, the picker prompt `straps: open collab notebook`, the help file `straps-collab.txt` and its `straps-collab-*` tags.
 
 ## Development
 

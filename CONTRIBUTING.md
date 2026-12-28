@@ -40,7 +40,7 @@ The `nixvim-module` check evaluates disabled, enabled, custom-package, alias and
 
 ## Documentation
 
-Behavior changes go in `doc/straps-collab.txt` in the same change. Change `README.md` only when the change alters the pitch, the requirements, the install steps, the quick start, the headline features or a data disclosure; the README holds no full option reference, limits or edge cases. Regenerate `doc/tags` after editing the help file:
+Behavior changes go in `doc/straps-collab.txt` in the same change. Change `README.md` only when the change alters the pitch, the requirements, the install steps, the quick start, the headline features or a data disclosure; the README holds no full option reference, limits or edge cases. `.gitignore` excludes the generated `doc/tags`. To read the help from a local checkout, regenerate it after editing the help file:
 
 ```sh
 nvim --clean --headless -c 'helptags doc' -c q
