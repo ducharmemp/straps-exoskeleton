@@ -371,6 +371,64 @@ describe('collaboration behavior', function()
     check(not ok and tostring(err):find('nonempty one-line outcome', 1, true) ~= nil)
     check(vim.uv.fs_stat(tmp .. '/straps/collab') == nil)
   end)
+
+  it('writes the trimmed outcome as the title of a new goal', function()
+    local result = collab.start({ name = 'spaced', outcome = '  Ship the label  ' }, target())
+    check(vim.fn.readfile(result.path)[1] == '#+TITLE: Ship the label')
+  end)
+
+  it('trims an outcome and refuses text that a confirmation prompt would not show', function()
+    check(collab.outcome('  Ship the label\t') == 'Ship the label')
+    check(collab.outcome(' ' .. string.rep('a', 512) .. ' ') == string.rep('a', 512))
+    check(collab.outcome('R\195\169sum\195\169 \230\151\165\230\156\172 e\204\129') == 'R\195\169sum\195\169 \230\151\165\230\156\172 e\204\129')
+    for _, case in ipairs({
+      { 7, 'provide a nonempty one-line outcome' }, { ' \t', 'provide a nonempty one-line outcome' },
+      { 'a\n', 'provide a nonempty one-line outcome' }, { 'a\rb', 'provide a nonempty one-line outcome' },
+      { 'a\255b', 'the outcome must be valid UTF-8' }, { 'a\237\160\128b', 'the outcome must be valid UTF-8' }, { string.rep('a', 513), 'the outcome exceeds 512 bytes' },
+      { 'a\tb', 'a control or invisible character' }, { 'a\194\133b', 'a control or invisible character' },
+      { 'a\226\129\166b', 'a control or invisible character' }, { 'a\226\128\139b', 'a control or invisible character' },
+      { 'a\239\187\191b', 'a control or invisible character' },
+      { 'a\194\160b', 'a control or invisible character' }, { 'a\194\173b', 'a control or invisible character' },
+      { 'a\205\143b', 'a control or invisible character' }, { 'a\216\156b', 'a control or invisible character' },
+      { 'a\225\133\159b', 'a control or invisible character' }, { 'a\225\158\180b', 'a control or invisible character' },
+      { 'a\225\160\139b', 'a control or invisible character' }, { 'a\226\128\128b', 'a control or invisible character' },
+      { 'a\226\128\175b', 'a control or invisible character' }, { 'a\226\129\159b', 'a control or invisible character' },
+      { 'a\226\160\128b', 'a control or invisible character' }, { 'a\227\128\128b', 'a control or invisible character' },
+      { 'a\227\133\164b', 'a control or invisible character' }, { 'a\239\184\143b', 'a control or invisible character' },
+      { 'a\239\190\160b', 'a control or invisible character' }, { 'a\239\191\176b', 'a control or invisible character' },
+      { 'a\240\157\133\179b', 'a control or invisible character' }, { 'a\243\160\129\129b', 'a control or invisible character' },
+      { 'a\225\133\160b', 'a control or invisible character' }, { 'a\225\158\181b', 'a control or invisible character' },
+      { 'a\225\160\143b', 'a control or invisible character' }, { 'a\226\128\143b', 'a control or invisible character' },
+      { 'a\226\129\175b', 'a control or invisible character' }, { 'a\239\184\128b', 'a control or invisible character' },
+      { 'a\239\191\187b', 'a control or invisible character' }, { 'a\240\157\133\186b', 'a control or invisible character' },
+      { 'a\243\160\128\128b', 'a control or invisible character' }, { 'a\243\160\191\191b', 'a control or invisible character' },
+    }) do
+      local ok, err = pcall(collab.outcome, case[1])
+      check(not ok and err == 'straps_collab: ' .. (vim.startswith(case[2], 'a control') and 'the outcome contains ' or '') .. case[2])
+    end
+    local ok, err = pcall(collab.outcome, string.rep('a', 600) .. '\255')
+    check(not ok and err == 'straps_collab: the outcome must be valid UTF-8')
+  end)
+
+  it('reports the first header problem that prevents attaching a goal review', function()
+    local header, project = require('straps_collab.goal').header, vim.uv.fs_realpath(tmp)
+    local title, root, problem = header({ '#+TITLE: Ship the label ', '#+PROJECT: ' .. project, '* Context' })
+    check(title == 'Ship the label' and root == project and problem == nil)
+    for _, case in ipairs({
+      { 'duplicate_title', { '#+TITLE: One', '#+TITLE: Two', '#+PROJECT: ' .. project, '#+PROJECT: ' .. project },
+        'the notebook has more than one #+TITLE: line' },
+      { 'duplicate_project', { '#+TITLE: One', '#+PROJECT: ' .. project, '#+PROJECT: ' .. project .. '/missing' },
+        'the notebook has more than one #+PROJECT: line' },
+      { 'project_directory', { '#+PROJECT: ' .. project .. '/missing' }, '#+PROJECT: must hold a canonical absolute project directory' },
+      { 'project_directory', { '#+TITLE: One', '#+PROJECT: ' .. project .. '/' }, '#+PROJECT: must hold a canonical absolute project directory' },
+      { 'title', { '#+TITLE:  ' }, 'the notebook needs a nonblank #+TITLE: line, with TITLE in upper case' },
+      { 'title', { '#+title: One', '#+PROJECT: ' .. project }, 'the notebook needs a nonblank #+TITLE: line, with TITLE in upper case' },
+      { 'project', { '#+TITLE: One', '#+project: ' .. project }, 'the notebook needs a #+PROJECT: line, with PROJECT in upper case' },
+    }) do
+      local _, _, found = header(case[2])
+      check(found ~= nil and found.key == case[1] and found.message == case[3])
+    end
+  end)
   describe('StrapsCollabOpen', function()
     local function notebook(name, lines)
       local result = share.open({ name = name })
@@ -430,7 +488,7 @@ describe('collaboration behavior', function()
 
     it('describes every command with the plugin prefix', function()
       local commands = vim.api.nvim_get_commands({})
-      for _, name in ipairs({ 'StrapsCollab', 'StrapsCollabOpen', 'StrapsGoal', 'StrapsGoalStatus' }) do
+      for _, name in ipairs({ 'StrapsCollab', 'StrapsCollabOpen', 'StrapsGoal', 'StrapsGoalAttach', 'StrapsGoalStatus' }) do
         check(vim.startswith(commands[name].desc or commands[name].definition, 'straps_collab: '))
       end
     end)
@@ -649,6 +707,94 @@ describe('collaboration behavior', function()
       drain()
       check(errors[#errors] and errors[#errors]:find('no notebook', 1, true) ~= nil)
       check(#share.subscribers(path) == 0)
+    end)
+
+    describe('StrapsGoalAttach', function()
+      local plugin, confirm = require('straps_collab'), vim.fn.confirm
+      local options = plugin.assessment_options
+      local launches, questions, project
+      before_each(function()
+        launches, questions, project = {}, 0, vim.uv.fs_realpath(tmp)
+        plugin.assessment_options = function() return { provider = 'openai', model = 'reviewer' } end
+        vim.fn.confirm = function() questions = questions + 1; return 2 end
+        package.loaded['straps.steering'].start_goal = function(...) launches[#launches + 1] = { ... }; return true end
+      end)
+      after_each(function() plugin.assessment_options, vim.fn.confirm = options, confirm end)
+      local function goal(name) return notebook(name, { '#+TITLE: Picked goal', '#+PROJECT: ' .. project }) end
+
+      it('attaches the picked notebook for the session captured before the picker', function()
+        local _, buf = goal('picked')
+        local ctx, win = in_session()
+        vim.cmd('split')
+        local elsewhere = vim.api.nvim_get_current_win()
+        vim.api.nvim_win_set_buf(elsewhere, vim.api.nvim_create_buf(false, true))
+        vim.api.nvim_set_current_win(win)
+        local seen = stub_picker(function(items)
+          vim.api.nvim_set_current_win(elsewhere)
+          return items[1]
+        end)
+        vim.cmd('StrapsGoalAttach')
+        drain()
+        check(seen.calls == 1 and seen.opts.prompt == 'straps: attach goal review to notebook' and seen.opts.format_item == collab.label)
+        check(questions == 1 and #launches == 1 and launches[1][1] == ctx.bufnr and launches[1][2]:find('Picked goal', 1, true) ~= nil)
+        check(watch(buf, ctx) and #errors == 0)
+        vim.cmd('close')
+        vim.api.nvim_win_close(elsewhere, true)
+      end)
+
+      it('reports a session buffer wiped before the choice arrives', function()
+        local _, buf = goal('orphan')
+        local ctx = in_session()
+        stub_picker(function(items)
+          vim.api.nvim_set_current_buf(vim.api.nvim_create_buf(false, true))
+          vim.api.nvim_buf_delete(ctx.bufnr, { force = true })
+          return items[1]
+        end)
+        vim.cmd('StrapsGoalAttach')
+        drain()
+        check(errors[#errors] and errors[#errors]:find('is gone', 1, true) ~= nil)
+        check(questions == 0 and #launches == 0 and #share.subscribers(vim.api.nvim_buf_get_name(buf)) == 0)
+      end)
+
+      it('checks readiness again after the pick', function()
+        local _, buf = goal('late')
+        local ctx = in_session()
+        stub_picker(function(items)
+          package.loaded['straps.steering'].goal_ready = function() return nil, 'session busy' end
+          return items[1]
+        end)
+        vim.cmd('StrapsGoalAttach')
+        drain()
+        check(errors[#errors] == 'straps_collab: session busy')
+        check(questions == 0 and #launches == 0 and not watch(buf, ctx))
+      end)
+
+      it('checks readiness before it shows the picker', function()
+        goal('early')
+        in_session()
+        package.loaded['straps.steering'].goal_ready = function() return nil, 'session busy' end
+        local seen = stub_picker(function(items) return items[1] end)
+        vim.cmd('StrapsGoalAttach')
+        drain()
+        check(seen.calls == nil and errors[#errors] == 'straps_collab: session busy' and questions == 0)
+      end)
+
+      it('does nothing when the picker is cancelled', function()
+        local _, buf = goal('cancelled')
+        in_session()
+        local seen = stub_picker(nil)
+        vim.cmd('StrapsGoalAttach')
+        drain()
+        check(seen.calls == 1 and #errors == 0 and questions == 0 and #launches == 0)
+        check(#share.subscribers(vim.api.nvim_buf_get_name(buf)) == 0)
+      end)
+
+      it('reports an empty notebook folder without opening the picker', function()
+        in_session()
+        local seen = stub_picker(nil)
+        vim.cmd('StrapsGoalAttach')
+        check(seen.calls == nil and errors[#errors] and errors[#errors]:find('no notebooks in ', 1, true) ~= nil)
+      end)
     end)
 
     it('reports a session buffer wiped before the choice arrives', function()

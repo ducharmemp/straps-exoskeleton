@@ -40,6 +40,8 @@ describe('goal completion', function()
   local prompt, confirm, call, send = attention.prompt, vim.fn.confirm, reg.call, transport.system
   local system, stdpath, notify = vim.system, vim.fn.stdpath, vim.notify
   local ready, start = steering.goal_ready, steering.start_goal
+  local attachable, attach, show = steering.goal_attachable, steering.attach_goal, require('straps-org.share').show
+  local can_attach = type(attachable) == 'function' and type(attach) == 'function'
   dofile('plugin/straps_collab.lua')
   reg.define({ name = 'hook.guard.goal_finish_test', kind = 'hook', source = [[return function(op, name)
     if op == 'after' and name == 'collab_goal_finish' and _G.goal_after_finish then return _G.goal_after_finish() end
@@ -143,6 +145,7 @@ describe('goal completion', function()
       attention.prompt, vim.fn.confirm, reg.call, transport.system = prompt, confirm, call, send
       vim.system, vim.fn.stdpath, vim.notify = system, stdpath, notify
       steering.goal_ready, steering.start_goal = ready, start
+      steering.goal_attachable, steering.attach_goal, require('straps-org.share').show = attachable, attach, show
       _G.goal_after_finish = nil
       _G.goal_finish_confirm = nil
       plugin.setup({ goal_continuations = 2 })
@@ -433,6 +436,402 @@ describe('goal completion', function()
       during = function(n) if n == 2 then vim.fn.writefile({ 'next version' }, project .. '/label') end end
       check(refused() and #requests == 2 and starts == 1 and vim.tbl_contains(gates, 'read_file'))
       check(not requests[1]:find('first version', 1, true))
+    end)
+
+    describe('goal attachment', function()
+      local loop, state, share, collab = require('straps.loop'), require('straps.state'), require('straps-org.share'), require('straps_collab.collab')
+      local title = 'Ship the label'
+      local root, cwd, notices
+      local function path_of(name) return root .. '/' .. name .. '.org' end
+      local function specification(directory)
+        return { '#+TITLE: ' .. title, '#+PROJECT: ' .. (directory or cwd), '* Scope and exclusions', 'One label', '* Requirements',
+          '- R1: Print a line', '- R2: Include the label', '* Checks', '- R1: Read the output', '- R2: Compare the label' }
+      end
+      local function write(name, lines)
+        vim.fn.writefile(lines, path_of(name))
+        return path_of(name)
+      end
+      local function subscribed(path) return vim.list_contains(share.subscribers(path), ctx.bufnr) end
+      local function files() return #vim.fn.glob(root .. '/*.org', false, true) end
+      local function notice() return notices[#notices] or '' end
+      local function command(text)
+        vim.api.nvim_set_current_buf(ctx.bufnr)
+        vim.cmd(text)
+      end
+      local function work(reply)
+        local turns, dispatch = {}, reg.call
+        reg.call = function(name, ...)
+          if name ~= 'fn.provider' then return dispatch(name, ...) end
+          local req, context = ...
+          if context.context_prepare then return { model_entry = { input_limit = 200000 }, body = {} } end
+          turns[#turns + 1] = vim.deepcopy(req.messages)
+          return reply(#turns, context)
+        end
+        return turns
+      end
+      local function finished() return vim.wait(5000, function() return not loop.running(ctx.bufnr) end, 5) end
+      local function send()
+        state.append_text(ctx.bufnr, 'Start a goal')
+        loop.start(ctx.bufnr)
+        return finished()
+      end
+      local function answer(text) return { complete = true, stop_reason = 'end_turn', content = { { type = 'text', text = text } } } end
+      local function goal_start(id, outcome)
+        return { type = 'tool_use', id = id, name = 'collab_goal_start', input = { outcome = outcome } }
+      end
+      local function calling(...) return { complete = true, stop_reason = 'tool_use', content = { ... } } end
+      local function result_of(turn) return vim.inspect(turn[#turn]) end
+      local function direct(outcome, context) return pcall(reg.call, 'tool.collab_goal_start', { outcome = outcome or title }, context or ctx) end
+      local function failed(ok, err, text) return not ok and tostring(err):find(text, 1, true) ~= nil end
+      local function recording()
+        local calls = {}
+        steering.goal_attachable = function() return true end
+        steering.attach_goal = function(buf, text, callback, limit)
+          calls[#calls + 1] = { buf = buf, text = text, review = callback, limit = limit }
+          return true
+        end
+        return calls
+      end
+
+      before_each(function()
+        root, cwd, notices = tmp .. '/straps/collab', vim.uv.fs_realpath(vim.fn.getcwd(-1, -1)), {}
+        vim.notify = function(message) notices[#notices + 1] = message end
+      end)
+
+      it('starts a reviewed run for an existing notebook from the command', function()
+        local path = write('existing', specification())
+        local turns = work(function() return answer(claim) end)
+        command('StrapsGoalAttach existing')
+        check(finished() and vim.b[ctx.bufnr].straps_run_reason == 'ok')
+        check(#turns == 1 and #requests == 2 and starts == 1)
+        check(subscribed(path) and #vim.fn.win_findbuf(vim.fn.bufnr(path)) > 0)
+        check(prompts[1].default == 1 and prompts[1].choices == '&Cancel\n&Start goal')
+        check(prompts[1].message:find('Outcome: ' .. title, 1, true) ~= nil and prompts[1].message:find('Project: ' .. cwd, 1, true) ~= nil)
+        check(prompts[1].message:find('\nNotebook: existing', 1, true) ~= nil)
+        local first = vim.inspect(turns[1])
+        check(first:find('Work on this outcome: ' .. title, 1, true) ~= nil and first:find('Project: ' .. cwd, 1, true) ~= nil)
+        check(first:find(('notebook existing (bufnr %d), which already exists'):format(vim.fn.bufnr(path)), 1, true) ~= nil)
+      end)
+
+      for _, case in ipairs({
+        { 'no project line', function() return { '#+TITLE: ' .. title, '* Context' } end,
+          function()
+            return 'straps_collab: ' .. path_of('existing') .. ': the notebook needs a #+PROJECT: line, with PROJECT in upper case. Add this line: #+PROJECT: '
+              .. cwd
+          end },
+        { 'a lower-case title key', function() return { '#+title: ' .. title, '#+PROJECT: ' .. cwd } end,
+          function() return 'needs a nonblank #+TITLE: line, with TITLE in upper case' end },
+        { 'two titles', function() return { '#+TITLE: ' .. title, '#+TITLE: Other', '#+PROJECT: ' .. cwd } end,
+          function() return 'more than one #+TITLE: line' end },
+        { 'no file', function() end, function() return 'no notebook ' .. path_of('existing') end },
+        { 'a title with a direction override', function() return { '#+TITLE: Ship \226\128\174 label', '#+PROJECT: ' .. cwd } end,
+          function() return 'the outcome contains a control or invisible character' end },
+        { 'a title over 512 bytes', function() return { '#+TITLE: ' .. string.rep('a', 513), '#+PROJECT: ' .. cwd } end,
+          function() return 'the outcome exceeds 512 bytes' end },
+        { 'a project path that ends in a space', function()
+          vim.fn.mkdir(tmp .. '/project ')
+          return { '#+TITLE: ' .. title, '#+PROJECT: ' .. vim.uv.fs_realpath(tmp) .. '/project ' }
+        end, function() return 'the #+PROJECT: path has a space at an end or a control or invisible character' end },
+        { 'a project path with an invisible character', function()
+          vim.fn.mkdir(tmp .. '/project\243\160\129\129')
+          return { '#+TITLE: ' .. title, '#+PROJECT: ' .. vim.uv.fs_realpath(tmp) .. '/project\243\160\129\129' }
+        end, function() return 'the #+PROJECT: path has a space at an end or a control or invisible character' end },
+      }) do
+        it('refuses to attach a notebook with ' .. case[1], function()
+          local launches, lines = 0, case[2]()
+          if lines then write('existing', lines) end
+          steering.start_goal = function() launches = launches + 1; return true end
+          command('StrapsGoalAttach existing')
+          check(notice():find(case[3](), 1, true) ~= nil)
+          check((notice():find('Add this line', 1, true) ~= nil) == (case[1] == 'no project line'))
+          check(launches == 0 and #prompts == 0 and not subscribed(path_of('existing')))
+        end)
+      end
+
+      it('refuses to attach during a run', function()
+        local path = write('existing', specification())
+        reg.define({ name = 'tool.goal_wait', kind = 'tool', capability = 'read', input_schema = { type = 'object' },
+          source = 'return function(_, ctx) return ctx.await(function(resolve) ctx.on_cancel(resolve) end) end' }, { scope = ctx.bufnr })
+        work(function() return calling({ type = 'tool_use', id = 'wait', name = 'goal_wait', input = {} }) end)
+        state.append_text(ctx.bufnr, 'Wait')
+        loop.start(ctx.bufnr)
+        command('StrapsGoalAttach existing')
+        check(notice() == 'straps_collab: running' and loop.running(ctx.bufnr) and #prompts == 0 and not subscribed(path))
+        loop.stop(ctx.bufnr)
+        check(finished())
+      end)
+
+      for _, choice in ipairs({ 1, 0 }) do
+        it('starts nothing when the attach confirmation returns ' .. choice, function()
+          local path, launches = write('existing', specification()), 0
+          steering.start_goal = function() launches = launches + 1; return true end
+          approval = function() return choice end
+          command('StrapsGoalAttach existing')
+          check(#prompts == 1 and launches == 0 and #notices == 0)
+          check(not subscribed(path) and vim.fn.bufnr(path) == -1)
+        end)
+      end
+
+      it('attaches a notebook without goal headings and asks for them through the review', function()
+        local path, launches = write('existing', { '#+TITLE: ' .. title, '#+PROJECT: ' .. cwd, '* Context' }), {}
+        steering.start_goal = function(buf, text, callback, limit)
+          launches[#launches + 1] = { buf = buf, text = text, review = callback, limit = limit }
+          return true
+        end
+        command('StrapsGoalAttach existing')
+        check(#launches == 1 and launches[1].buf == ctx.bufnr and launches[1].limit == 2 and subscribed(path))
+        check(prompts[1].message:find("not Neovim's working directory", 1, true) == nil)
+        check(launches[1].text:find('* Scope and exclusions, * Requirements, * Checks', 1, true) ~= nil)
+        local verdict = launches[1].review(ctx, claim, current)
+        check(verdict.status == 'continue' and verdict.reason == 'missing * Scope and exclusions' and #requests == 0)
+      end)
+
+      it('says in the prompt when the project is not the working directory', function()
+        write('existing', specification(project))
+        approval = function() return 1 end
+        command('StrapsGoalAttach existing')
+        check(#prompts == 1 and prompts[1].message:find('Project: ' .. project .. '\n', 1, true) ~= nil)
+        check(prompts[1].message:find("\nThe project is not Neovim's working directory. Reviewer commands run in the project.", 1, true) ~= nil)
+      end)
+
+      it('says so in the prompt when the working directory does not resolve', function()
+        local resolve = collab.project
+        finally(function() collab.project = resolve end)
+        collab.project = function() error('fixture') end
+        write('existing', specification())
+        approval = function() return 1 end
+        command('StrapsGoalAttach existing')
+        check(#prompts == 1 and prompts[1].message:find("\nThe project is not Neovim's working directory.", 1, true) ~= nil)
+      end)
+
+      it('reports that no review is attached when the run does not start', function()
+        local path = write('existing', specification())
+        steering.start_goal = function() return nil, 'goal appended but not started: fixture' end
+        command('StrapsGoalAttach existing')
+        check(notice() == 'straps_collab: goal appended but not started: fixture. No review is attached to existing')
+        check(#prompts == 1 and subscribed(path))
+      end)
+
+      it('refuses to attach without a reviewer model', function()
+        local path = write('existing', specification())
+        plugin.setup({ assessment = {} })
+        command('StrapsGoalAttach existing')
+        check(notice() == "straps_collab: set assessment.openai.model to a model ID or 'session'")
+        check(#prompts == 0 and not subscribed(path))
+      end)
+
+      it('completes notebook names for the attach command', function()
+        check(vim.deep_equal(vim.fn.getcompletion('StrapsGoalAttach sam', 'cmdline'), { 'sample' }))
+      end)
+
+      for _, case in ipairs({ { string.rep('a', 513), 'the outcome exceeds 512 bytes' },
+        { 'Ship \226\128\174 label', 'the outcome contains a control or invisible character' } }) do
+        it('refuses a new goal because ' .. case[2], function()
+          local launches, before = 0, files()
+          steering.start_goal = function() launches = launches + 1; return true end
+          command('StrapsGoal ' .. case[1])
+          check(notice() == 'straps_collab: ' .. case[2])
+          check(launches == 0 and files() == before)
+        end)
+      end
+
+      it('requires goal attachment in Straps for the tool', function()
+        if os.getenv('COLLAB_REQUIRE_OBSERVE') == '1' then check(can_attach) end
+        steering.goal_attachable = function() return true end
+        steering.attach_goal = nil
+        local ok, err = direct()
+        check(failed(ok, err, 'collab_goal_start: update Straps to a version with goal attachment') and #prompts == 0 and files() == 1)
+        steering.goal_attachable, steering.attach_goal = nil, function() return true end
+        ok, err = direct()
+        check(failed(ok, err, 'collab_goal_start: update Straps to a version with goal attachment') and #prompts == 0 and files() == 1)
+        package.loaded['straps.steering'], package.preload['straps.steering'] = nil, function() error('fixture') end
+        ok, err = direct()
+        package.loaded['straps.steering'], package.preload['straps.steering'] = steering, nil
+        check(failed(ok, err, 'collab_goal_start: update Straps to a version with goal attachment') and #prompts == 0 and files() == 1)
+      end)
+
+      it('adds no line to the missing project message when the working directory does not resolve', function()
+        local resolve = collab.project
+        finally(function() collab.project = resolve end)
+        collab.project = function() error('fixture') end
+        write('existing', { '#+TITLE: ' .. title })
+        steering.goal_ready = function() return true end
+        command('StrapsGoalAttach existing')
+        check(vim.endswith(notice(), 'the notebook needs a #+PROJECT: line, with PROJECT in upper case') and #prompts == 0)
+      end)
+
+      it('registers the tool as an edit that never joins a parallel batch', function()
+        local entry = reg.get('tool.collab_goal_start')
+        check(entry.capability == 'edit' and entry.read == nil and entry.write == nil)
+        check(vim.deep_equal(entry.input_schema.required, { 'outcome' }) and entry.input_schema.properties.outcome.type == 'string')
+      end)
+
+      if not can_attach then return end
+
+      it('attaches a review to the run that calls the tool', function()
+        local path, asked = path_of('goal-ship-the-label'), {}
+        attention.prompt = function(context, kind, fn)
+          asked[#asked + 1] = { bufnr = context.bufnr, kind = kind, earlier = #prompts }
+          return fn()
+        end
+        local turns = work(function(n)
+          if n == 1 then return calling(goal_start('first', '  ' .. title .. '  ')) end
+          vim.api.nvim_buf_set_lines(vim.fn.bufnr(path), 0, -1, false, specification())
+          return answer(claim)
+        end)
+        check(send() and vim.b[ctx.bufnr].straps_run_reason == 'ok')
+        check(#turns == 2 and #requests == 2 and starts == 1)
+        check(vim.fn.readfile(path)[1] == '#+TITLE: ' .. title and vim.fn.readfile(path)[2] == '#+PROJECT: ' .. cwd)
+        check(subscribed(path) and #vim.fn.win_findbuf(vim.fn.bufnr(path)) > 0)
+        check(prompts[1].default == 1 and prompts[1].choices == '&Cancel\n&Start goal')
+        check(prompts[1].message:find('Outcome: ' .. title .. '\n', 1, true) ~= nil and prompts[1].message:find('Project: ' .. cwd, 1, true) ~= nil)
+        check(asked[1].bufnr == ctx.bufnr and asked[1].kind == 'permission' and asked[1].earlier == 0)
+        local result = result_of(turns[2])
+        check(result:find('Notebook goal-ship-the-label (bufnr ' .. vim.fn.bufnr(path) .. ')', 1, true) ~= nil)
+        check(result:find('unless the run ends first', 1, true) ~= nil and result:find('Derive measurable requirements and checks', 1, true) ~= nil)
+        check(vim.json.decode(requests[1]).claim == claim)
+      end)
+
+      it('refuses a second goal in one run without a prompt or a file', function()
+        plugin.setup({ goal_continuations = 0 })
+        local turns = work(function(n)
+          if n == 1 then return calling(goal_start('first', title)) end
+          if n == 2 then return calling(goal_start('second', 'Another outcome')) end
+          return answer(claim)
+        end)
+        check(send() and vim.b[ctx.bufnr].straps_run_reason == 'unverified')
+        check(#turns == 3 and result_of(turns[3]):find('collab_goal_start: goal already active', 1, true) ~= nil)
+        check(#prompts == 1 and files() == 2 and #requests == 0)
+      end)
+
+      it('ends unverified without a review when the attaching response is cut off', function()
+        local turns = work(function()
+          local reply = calling(goal_start('first', title), { type = 'text', text = 'cut' })
+          reply.stop_reason = 'max_tokens'
+          return reply
+        end)
+        check(send() and vim.b[ctx.bufnr].straps_run_reason == 'unverified')
+        check(#turns == 1 and #requests == 0 and vim.fn.filereadable(path_of('goal-ship-the-label')) == 1)
+        local tail = table.concat(vim.api.nvim_buf_get_lines(ctx.bufnr, -6, -1, false), '\n')
+        check(tail:find('[straps] goal unverified: incomplete response: max_tokens', 1, true) ~= nil)
+      end)
+
+      it('refuses the tool in a child session', function()
+        vim.b[ctx.bufnr].straps_parent = 1
+        local ok, err = direct()
+        check(failed(ok, err, 'collab_goal_start: child session') and #prompts == 0 and files() == 1)
+      end)
+
+      it('refuses the tool outside a run', function()
+        local ok, err = direct()
+        check(failed(ok, err, 'collab_goal_start: no active run') and #prompts == 0 and files() == 1)
+      end)
+
+      it('requires a session context for the tool', function()
+        recording()
+        local ok, err = direct(title, { bufnr = 0 })
+        check(failed(ok, err, 'straps_collab: a straps session context is required') and #prompts == 0 and files() == 1)
+      end)
+
+      it('validates the outcome before it asks', function()
+        recording()
+        local ok, err = direct('Ship \226\128\174 label')
+        check(failed(ok, err, 'straps_collab: the outcome contains a control or invisible character') and #prompts == 0 and files() == 1)
+        ok, err = pcall(reg.call, 'tool.collab_goal_start', nil, ctx)
+        check(failed(ok, err, 'straps_collab: provide a nonempty one-line outcome') and #prompts == 0 and files() == 1)
+      end)
+
+      it('requires the notebook tools before it asks', function()
+        recording()
+        local need = collab.need_notebooks
+        finally(function() collab.need_notebooks = need end)
+        collab.need_notebooks = function() error('straps_collab: the notebook tools are not ready: fixture', 0) end
+        local ok, err = direct()
+        check(failed(ok, err, 'straps_collab: the notebook tools are not ready: fixture') and #prompts == 0 and files() == 1)
+      end)
+
+      it('requires a reviewer model before it asks', function()
+        recording()
+        plugin.setup({ assessment = {} })
+        local ok, err = direct()
+        check(failed(ok, err, "straps_collab: set assessment.openai.model to a model ID or 'session'") and #prompts == 0 and files() == 1)
+      end)
+
+      for _, choice in ipairs({ 1, 0 }) do
+        it('creates nothing when the goal confirmation returns ' .. choice, function()
+          local calls = recording()
+          approval = function() return choice end
+          local ok, err = direct()
+          check(failed(ok, err, 'collab_goal_start: declined') and #prompts == 1 and files() == 1 and #calls == 0)
+        end)
+      end
+
+      it('creates nothing when the run stops accepting a goal during the confirmation', function()
+        local calls = recording()
+        approval = function()
+          steering.goal_attachable = function() return nil, 'stop pending' end
+          return 2
+        end
+        local ok, err = direct()
+        check(failed(ok, err, 'collab_goal_start: stop pending') and #prompts == 1 and files() == 1 and #calls == 0)
+      end)
+
+      it('creates nothing when the run is cancelled during the confirmation', function()
+        local calls, stopped = recording(), false
+        approval = function() stopped = true; return 2 end
+        local context = setmetatable({ cancelled = function() return stopped end }, { __index = ctx })
+        local ok, err = direct(title, context)
+        check(failed(ok, err, 'collab_goal_start: run cancelled') and #prompts == 1 and files() == 1 and #calls == 0)
+      end)
+
+      it('writes the project that the confirmation showed', function()
+        local calls = recording()
+        approval = function() vim.cmd.cd(tmp); return 2 end
+        finally(function() vim.cmd.cd(cwd) end)
+        local ok = direct()
+        check(ok and prompts[1].message:find('Project: ' .. cwd, 1, true) ~= nil)
+        check(vim.fn.readfile(path_of('goal-ship-the-label'))[2] == '#+PROJECT: ' .. cwd)
+        check(calls[1].review(ctx, claim, current).status == 'continue')
+      end)
+
+      it('passes the goal text and continuation limit and names a second notebook', function()
+        local calls = recording()
+        plugin.setup({ goal_continuations = 1 })
+        local ok, first = direct()
+        local again, second = direct()
+        local buf = vim.fn.bufnr(path_of('goal-ship-the-label'))
+        check(ok and again and #calls == 2 and calls[1].buf == ctx.bufnr and calls[1].limit == 1)
+        check(calls[1].text == collab.goal_text(title, 'goal-ship-the-label', buf))
+        check(calls[1].text == ('Work on this outcome: %s\nUse collaboration notebook goal-ship-the-label (bufnr %d). '):format(title, buf)
+          .. 'Derive measurable requirements and checks. Resolve ambiguities with the user. Obey existing permissions.')
+        check(first:find('Notebook goal-ship-the-label (bufnr', 1, true) ~= nil and second:find('Notebook goal-ship-the-label-1 (bufnr', 1, true) ~= nil)
+        check(calls[2].text:find('notebook goal-ship-the-label-1 (bufnr', 1, true) ~= nil)
+        vim.api.nvim_buf_set_lines(buf, 0, -1, false, { '#+TITLE: ' .. title, '#+PROJECT: ' .. cwd })
+        check(calls[1].review(ctx, claim, current).status == 'continue' and #requests == 0)
+      end)
+
+      for _, case in ipairs({ { 'refuses', function() return nil, 'goal already active' end, 'goal already active' },
+        { 'raises', function() error('attach fixture', 0) end, 'attach fixture' } }) do
+        it('names the notebook and the recovery command when the attach ' .. case[1], function()
+          recording()
+          steering.attach_goal = case[2]
+          local ok, err = direct()
+          local expected = 'collab_goal_start: created notebook goal-ship-the-label, but no review is attached: ' .. case[3]
+            .. '. After this run ends, the user can run :StrapsGoalAttach goal-ship-the-label'
+          check(not ok and tostring(err) == expected)
+          check(files() == 2 and subscribed(path_of('goal-ship-the-label')))
+        end)
+      end
+
+      for _, case in ipairs({ { 'returns a reason', function() return nil, 'no window fixture' end },
+        { 'raises', function() error('no window fixture', 0) end } }) do
+        it('keeps the goal attached when showing the notebook ' .. case[1], function()
+          local calls = recording()
+          share.show = case[2]
+          local ok, result = direct()
+          check(ok and #calls == 1 and result:find('The notebook window did not open: no window fixture.', 1, true) ~= nil)
+        end)
+      end
     end)
   end)
 end)

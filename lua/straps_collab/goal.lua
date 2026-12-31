@@ -13,8 +13,16 @@ local function revision(fields)
   return vim.fn.sha256(table.concat(encoded))
 end
 
+local header_problems = {
+  { 'duplicate_title', 'the notebook has more than one #+TITLE: line' },
+  { 'duplicate_project', 'the notebook has more than one #+PROJECT: line' },
+  { 'project_directory', '#+PROJECT: must hold a canonical absolute project directory' },
+  { 'title', 'the notebook needs a nonblank #+TITLE: line, with TITLE in upper case' },
+  { 'project', 'the notebook needs a #+PROJECT: line, with PROJECT in upper case' },
+}
+
 local function parse(lines)
-  local goal = { scope = {}, rows = {}, order = {}, errors = {} }
+  local goal = { scope = {}, rows = {}, order = {}, errors = {}, header = {} }
   local seen, section = {}, nil
   local paths = {}
   local function problem(n, message)
@@ -22,13 +30,22 @@ local function parse(lines)
   end
   for n, line in ipairs(lines) do
     if line:match('^#%+TITLE:') then
-      if goal.title then problem(n, 'duplicate title') end
+      if goal.title then
+        problem(n, 'duplicate title')
+        goal.header.duplicate_title = true
+      end
       goal.title = vim.trim(line:sub(9))
     elseif line:match('^#%+PROJECT:') then
-      if goal.root then problem(n, 'duplicate project') end
+      if goal.root then
+        problem(n, 'duplicate project')
+        goal.header.duplicate_project = true
+      end
       local root = line:match('^#%+PROJECT: *(.*)$')
       local stat = root:sub(1, 1) == '/' and not root:find('%c') and uv.fs_realpath(root) == root and uv.fs_stat(root)
-      if not stat or stat.type ~= 'directory' then problem(n, 'expected a canonical absolute project directory') end
+      if not stat or stat.type ~= 'directory' then
+        problem(n, 'expected a canonical absolute project directory')
+        goal.header.project_directory = true
+      end
       goal.root = root
     elseif line:match('^%*%s') then
       section = sections[line]
@@ -72,13 +89,25 @@ local function parse(lines)
       end
     end
   end
-  if not goal.title or goal.title == '' then table.insert(goal.errors, 'missing or blank title') end
+  if not goal.title or goal.title == '' then
+    table.insert(goal.errors, 'missing or blank title')
+    goal.header.title = true
+  end
+  goal.header.project = goal.root == nil
   if not seen.scope then table.insert(goal.errors, 'missing * Scope and exclusions') end
   if not seen.requirement then table.insert(goal.errors, 'missing * Requirements') end
   if not seen.check then table.insert(goal.errors, 'missing * Checks') end
   if vim.tbl_count(paths) > 32 then table.insert(goal.errors, 'more than 32 distinct source paths') end
   if #goal.order == 0 then table.insert(goal.errors, 'no requirement IDs') end
   return goal
+end
+
+function M.header(lines)
+  local goal = parse(lines)
+  for _, problem in ipairs(header_problems) do
+    if goal.header[problem[1]] then return goal.title, goal.root, { key = problem[1], message = problem[2] } end
+  end
+  return goal.title, goal.root
 end
 
 function M.authorize(lines, selected, authorize, outcome, project)

@@ -207,6 +207,14 @@ its name: >vim
 <
 The session subscribes to the notebook and receives later saves.
 
+Start a goal ~
+From an idle session buffer, run :StrapsGoal with a one-line outcome. To
+review work on a notebook that already exists, run: >vim
+    :StrapsGoalAttach my-proposal
+<
+An agent can start a goal for the run it is in with collab_goal_start. A
+notebook that an agent makes with org_start gets no completion review.
+
 Stop notices ~
 Ask the agent to call org_unsubscribe, or delete the session buffer.
 
@@ -227,7 +235,18 @@ that Straps runs before each agent tool call (|straps-guards|).
                                                                 *:StrapsGoal*
 :StrapsGoal {outcome}
     Create a notebook, subscribe the session and start work on a nonempty
-    one-line outcome. Use |:StrapsCollab| to create a notebook without
+    one-line outcome. The command refuses an outcome over 512 bytes, one
+    that is not valid UTF-8, and one with a control or invisible character.
+    |:StrapsGoalAttach| and |tool.collab_goal_start| show the outcome in a
+    confirmation prompt, and such characters can hide or reorder the text
+    shown. The refused characters are the control characters, the line and
+    paragraph separators, the direction controls, the zero-width and
+    ignorable characters (among them U+00AD, U+200B to U+200F, U+2060 to
+    U+206F, the variation selectors U+FE00 to U+FE0F, U+FEFF and the tag
+    characters U+E0000 to U+E0FFF) and the blank characters other than the
+    ASCII space (among them U+00A0, U+2000 to U+200A, U+202F, U+2800 and
+    U+3000). An emoji that carries a variation selector is refused. Use
+    |:StrapsCollab| to create a notebook without
     starting a run. For example, :StrapsGoal Fix login tests creates
     goal-fix-login-tests.org. The command joins runs of ASCII letters and
     digits with hyphens, lowercases the result and keeps up to 72 characters
@@ -239,7 +258,8 @@ that Straps runs before each agent tool call (|straps-guards|).
     Use an idle parentless session with no unsent draft or queued messages.
     The command refuses sessions with readonly or allow restrictions.
     Straps must provide steering.goal_ready, steering.start_goal and
-    pipeline.strict_observation.
+    pipeline.strict_observation. |:StrapsGoalAttach| has the same
+    requirement.
     The #+PROJECT: header records the canonical absolute path to Neovim's
     global working directory at creation. Check the path before running a
     command. Goal checks start there even after you change directories.
@@ -253,7 +273,8 @@ that Straps runs before each agent tool call (|straps-guards|).
     Read the review result after the agent's answer. Before reporting
     success, Exoskeleton checks the visible, complete answer against the
     original outcome and project. Changes to the title or project cannot
-    replace either one. Each attempt checks the current requirements,
+    replace either one; a review after such a change fails with "goal
+    outcome or project changed". Each attempt checks the current requirements,
     checks and declared sources. An incomplete specification goes back to
     the agent for correction.
 
@@ -276,8 +297,59 @@ that Straps runs before each agent tool call (|straps-guards|).
     or an exhausted limit leaves the goal unverified. A successful context
     rollover keeps the goal active with its remaining attempts.
     Use |:StrapsStop| to cancel. Reopening with |:StrapsCollabOpen| or
-    saving later does not resume review. Ordinary save notices and manual
+    saving later does not resume review; |:StrapsGoalAttach| starts a new
+    reviewed run for the notebook. Ordinary save notices and manual
     assessments keep their own rules.
+
+                                                          *:StrapsGoalAttach*
+:StrapsGoalAttach [name]
+    Start a goal run with a completion review for a notebook that already
+    exists. The command reads the outcome from the notebook's #+TITLE: line
+    and the project from its #+PROJECT: line, asks you to confirm both, then
+    subscribes the session, shows the notebook and starts the run. The
+    prompt defaults to cancellation. A name completes with <Tab>; without a
+    name the command opens the |:StrapsCollabOpen| picker.
+
+    The session requirements, the reviewer model requirement and the review
+    are those of |:StrapsGoal|. The command refuses during a run, with a
+    steering.goal_ready reason such as "unsent user message" or "running"
+    (|straps-api-goal|). It checks
+    the session before it shows the picker and again after the pick.
+
+    The command refuses a notebook whose header has two #+TITLE: lines, two
+    #+PROJECT: lines, a #+PROJECT: value that is not a canonical absolute
+    directory, a missing or blank #+TITLE:, or no #+PROJECT: line. Both
+    keys must be in upper case. The title must pass the outcome checks of
+    |:StrapsGoal|. A notebook made by |:StrapsCollab| or org_start has no
+    #+PROJECT: line, and its title is the file name. The error for a missing
+    #+PROJECT: prints the line to add for Neovim's global working directory.
+    Add the line and set the title to the outcome, then run the command
+    again. The command reads unsaved edits. A save starts a run in a
+    subscribed idle session (|straps-collab-hooks|), and the command
+    refuses until that run ends. Only notebooks directly in the notebook
+    directory can be attached.
+
+    The notebook can be agent-written, so read the prompt. The command
+    refuses a #+PROJECT: path with a space at either end or with a control
+    or invisible character. When the project is not Neovim's global working
+    directory, the prompt says so. Reviewer commands and source reads run in
+    the project.
+
+    A refusal before or at the prompt subscribes, opens and creates nothing.
+    When the subscription fails, the notebook buffer stays loaded. When the
+    split fails, the session stays subscribed and no run starts. When the
+    run does not start, the session stays subscribed, the notebook window
+    stays open, and the error says that no review is attached; the goal's
+    user block stays in the transcript when the reason starts "goal appended
+    but not started".
+
+    The start message tells the agent to add the goal headings of
+    |:StrapsGoalStatus| first. If a heading is still missing at the first
+    answer, the review returns the missing heading to the agent and uses one
+    of the `goal_continuations` attempts; with `goal_continuations` 0 the
+    run ends unverified. The command can attach a notebook
+    that another session's goal run already reviews; each review reads the
+    notebook and writes nothing to it.
 
                                                           *:StrapsGoalStatus*
 :StrapsGoalStatus
@@ -524,9 +596,57 @@ collab_goal_assess {id, command, bufnr?, name?, dir?, timeout_ms?}
     The advice grants no permissions and triggers no command or restart.
     The agent can stop before acting on it.
 
+                                                     *tool.collab_goal_start*
+collab_goal_start {outcome}
+    Start a goal for the run that calls the tool. Capability "edit". The
+    tool takes a one-line outcome under the outcome checks of |:StrapsGoal|.
+    It needs a parentless session without readonly or allow restrictions, a
+    run with no goal, working notebook tools, and a reviewer model
+    (|straps-collab-config|). Straps
+    must provide steering.goal_attachable and steering.attach_goal;
+    otherwise the tool fails with "collab_goal_start: update Straps to a
+    version with goal attachment".
+
+    The tool asks you to confirm the outcome and the project, which is
+    Neovim's global working directory. The prompt blocks Neovim until you
+    answer, defaults to cancellation, and is separate from the "edit"
+    permission; no grant skips it. After you cancel the prompt, the agent
+    can call the tool again. Once you confirm, the tool creates a goal
+    notebook as |:StrapsGoal| does, subscribes the session, shows it and
+    attaches the completion review of |:StrapsGoal| to the run. The review
+    runs when the agent ends a later turn without tool calls. The tool
+    always creates a new notebook; |:StrapsGoalAttach| reviews an existing
+    one.
+
+    A refusal before the notebook is created leaves no file. When the
+    attach fails after that, the error names the notebook, says that no
+    review is attached, and names |:StrapsGoalAttach| as the recovery once
+    the run has ended; the file and the subscription remain. When creating
+    the notebook fails between writing the file and subscribing, the file
+    can remain without a subscription.
+
+    After the tool reports success, five endings of the same turn give no
+    review:
+    - |:StrapsStop| during that turn's tool calls: the run ends "cancelled"
+      with no goal note.
+    - An error that Straps raises during that turn's tool calls outside a
+      tool body, such as a permission hook that raises: the run ends "error"
+      with no goal note. A tool call that fails returns an error result and
+      does not end the run.
+    - A refused or incomplete response in that turn: the run ends
+      "unverified" with the note "[straps] goal unverified: provider refused
+      the request" or "incomplete response: <stop reason>".
+    - That turn is the last `max_turns` turn: the run ends "max_turns" with
+      the note "[straps] goal unverified: max_turns".
+    - That turn reaches `stall_limit`: the run ends "stalled" with the note
+      "[straps] goal unverified: stalled".
+    In each, the notebook, the subscription and the notebook window remain.
+    Run |:StrapsGoalAttach| with the notebook's name after the run ends.
+
                                                     *tool.collab_goal_finish*
 collab_goal_finish {bufnr, claim}
-    Internal permission check for |:StrapsGoal|. Capability "net". A
+    Internal permission check for |:StrapsGoal|, |:StrapsGoalAttach| and
+    |tool.collab_goal_start|. Capability "net". A
     permission classifier can see the notebook buffer number and the
     agent's final answer before you approve disclosure. See
     |straps-collab-data| for the separate reviewer requests.
@@ -550,13 +670,16 @@ grants. Every tool call still passes through the normal permission gate.
 
                                                *fn.system_prompt_layer.collab*
 fn.system_prompt_layer.collab tells agents how to write a goal, stamp its
-evidence and use the goal tools. straps-org adds the text about notebooks as
+evidence and use the goal tools, and to call collab_goal_start when you ask
+for a goal. straps-org adds the text about notebooks as
 fn.system_prompt_layer.org_notebooks. That text tells agents to record
 ambiguity questions in the notebook and to send a choice between options of
 one kind to ask_user.
 
 The commands can register tools when you run them but cannot update stored
-prompts. Existing sessions keep the system prompt stored in their transcript.
+prompts. Existing sessions keep the system prompt stored in their transcript,
+so a session saved before collab_goal_start existed learns of the tool from
+its tool description alone.
 
 ==============================================================================
 9. CONFIGURATION                *straps-collab-config* *straps-collab-options*
@@ -566,7 +689,8 @@ The default is 2. Use 0 to
 review the first answer without requesting another attempt. The setting
 leaves manual assessment advice unchanged.
 
-|:StrapsGoal|, |tool.collab_goal_assess| and |tool.collab_goal_challenge|
+|:StrapsGoal|, |:StrapsGoalAttach|, |tool.collab_goal_start|,
+|tool.collab_goal_assess| and |tool.collab_goal_challenge|
 share the `assessment` settings and follow the session provider by default. Set
 `assessment.provider` to `openai`, `anthropic` or `llamacpp` to use that
 provider across sessions. Tool arguments cannot override the selection.
@@ -605,8 +729,9 @@ Anthropic and llama.cpp must return one assistant text block, optionally with
 thinking blocks, with stop reason `end_turn` from /v1/messages. Straps rejects
 other response shapes.
 Invalid assessment settings raise an error. Calling register() without
-setup() sets no reviewer model, so |:StrapsGoal|, |tool.collab_goal_assess|
-and |tool.collab_goal_challenge| refuse to start. Later register() calls keep
+setup() sets no reviewer model, so |:StrapsGoal|, |:StrapsGoalAttach|,
+|tool.collab_goal_start|, |tool.collab_goal_assess| and
+|tool.collab_goal_challenge| refuse to start. Later register() calls keep
 your settings.
 
 ==============================================================================
@@ -631,8 +756,9 @@ or file contents. The session's provider can receive the claim and the
 reviewer's proposal or reason, and command output in assessment citations
 and reasons.
 
-|:StrapsGoal| asks you to approve each reviewer request, separate from
-|tool.collab_goal_finish| and command permissions. Check the destination,
+A goal run started by |:StrapsGoal|, |:StrapsGoalAttach| or
+|tool.collab_goal_start| asks you to approve each reviewer request, separate
+from |tool.collab_goal_finish| and command permissions. Check the destination,
 project path, outcome, scope, requirements, checks, revisions, final claim
 and any command observations for secrets. Review feedback can quote output
 back to the session provider. Each request can incur charges.

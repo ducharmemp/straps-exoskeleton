@@ -18,8 +18,8 @@ For supported, include one finding for outcome and one for each requirement ID. 
 from the cited observation's stdout or stderr. Cite only observations in the input. Never infer support from silence or exit status alone.
 Limit each command, reason and quote to 2048 UTF-8 bytes. Limit the whole response to 32768 bytes.]]
 
-local control = lpeg.utfR(0, 31) + lpeg.utfR(127, 159) + lpeg.utfR(0x2028, 0x202e) + lpeg.utfR(0x2066, 0x2069)
-local single_line = (1 - control)^0 * -1
+M.control = lpeg.utfR(0, 31) + lpeg.utfR(127, 159) + lpeg.utfR(0x2028, 0x202e) + lpeg.utfR(0x2066, 0x2069)
+local single_line = (1 - M.control)^0 * -1
 
 local function check(ok)
   if not ok then error('invalid goal reviewer response', 0) end

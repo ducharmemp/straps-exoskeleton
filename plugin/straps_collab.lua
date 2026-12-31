@@ -56,6 +56,12 @@ local function goal_ready(target)
   if not ready then error(reason, 0) end
   return steering
 end
+local function start_goal(steering, plugin, target, text, notebook, outcome, project)
+  local review = require('straps_collab.lifecycle').new(notebook, outcome, project)
+  local started, reason = steering.start_goal(target, text, review, plugin.goal_continuations())
+  if not started then error(reason, 0) end
+end
+
 local function create(input)
   local target = session_buffer()
   if not target then return end
@@ -69,12 +75,8 @@ local function create(input)
     vim.cmd('vsplit')
     vim.api.nvim_win_set_buf(0, result.bufnr)
     if steering then
-      local name = vim.fn.fnamemodify(result.path, ':t:r')
-      local text = ('Work on this outcome: %s\nUse collaboration notebook %s (bufnr %d). '):format(input.outcome, name, result.bufnr)
-        .. 'Derive measurable requirements and checks. Resolve ambiguities with the user. Obey existing permissions.'
-      local review = require('straps_collab.lifecycle').new(result.bufnr, input.outcome, result.project)
-      local started, reason = steering.start_goal(target, text, review, plugin.goal_continuations())
-      if not started then error(reason, 0) end
+      local text = require('straps_collab.collab').goal_text(input.outcome, vim.fn.fnamemodify(result.path, ':t:r'), result.bufnr)
+      start_goal(steering, plugin, target, text, result.bufnr, input.outcome, result.project)
     end
   end)
   if not ok then report(err) end
@@ -86,8 +88,7 @@ end, { nargs = '?', desc = 'straps_collab: create a collaboration notebook and s
 
 vim.api.nvim_create_user_command('StrapsGoal', function(opts)
   local outcome = vim.trim(opts.args)
-  local slug = outcome:lower():gsub('[^a-z0-9]+', '-'):gsub('^-', ''):sub(1, 72):gsub('-$', '')
-  create({ name = slug == '' and 'goal' or 'goal-' .. slug, outcome = outcome })
+  create({ name = require('straps_collab.collab').goal_name(outcome), outcome = outcome })
 end, { nargs = '*', desc = 'straps_collab: start work on a one-line outcome with a shared specification' })
 
 vim.api.nvim_create_user_command('StrapsGoalStatus', function()
@@ -105,9 +106,37 @@ local function open(target, name)
     vim.cmd('vsplit')
     vim.api.nvim_win_set_buf(0, result.bufnr)
   end
+  return result
 end
 
-local function choose(target, choice)
+local function attachable(target)
+  local steering = goal_ready(target)
+  local plugin = ready_plugin()
+  plugin.assessment_options(target)
+  return steering, plugin
+end
+
+local function attach(target, name)
+  local collab = require('straps_collab.collab')
+  local steering, plugin = attachable(target)
+  local title, project = collab.goal_header(name)
+  local outcome = collab.outcome(title)
+  local question = 'Start a goal run with a completion review?\nOutcome: %s\nProject: %s\nNotebook: %s'
+  local resolved, current = pcall(collab.project)
+  if not resolved or current ~= project then
+    question = question .. "\nThe project is not Neovim's working directory. Reviewer commands run in the project."
+  end
+  if vim.fn.confirm(question:format(outcome, project, name), '&Cancel\n&Start goal', 1) ~= 2 then return end
+  local result = open(target, name)
+  local text = ('Work on this outcome: %s\nProject: %s\nUse collaboration notebook %s (bufnr %d), which already exists. ')
+    :format(outcome, project, vim.fn.fnamemodify(result.path, ':t:r'), result.bufnr)
+    .. 'Before other work, give it the goal headings: * Scope and exclusions, * Requirements, * Checks, * Sources and * Evidence references. '
+    .. 'Derive measurable requirements and checks. Resolve ambiguities with the user. Obey existing permissions.'
+  local started, reason = pcall(start_goal, steering, plugin, target, text, result.bufnr, outcome, project)
+  if not started then error(('%s. No review is attached to %s'):format(tostring(reason), name), 0) end
+end
+
+local function choose(target, choice, act)
   if not choice then return end
   if not vim.api.nvim_buf_is_valid(target) or vim.b[target].straps_session ~= true then
     report('session buffer ' .. target .. ' is gone')
@@ -115,30 +144,44 @@ local function choose(target, choice)
   end
   local win = window_showing(target)
   if win then vim.api.nvim_set_current_win(win) end
-  local ok, err = pcall(open, target, choice.name)
+  local ok, err = pcall(act, target, choice.name)
   if not ok then report(err) end
 end
 
-vim.api.nvim_create_user_command('StrapsCollabOpen', function(opts)
-  local target = session_buffer()
-  if not target then return end
-  if opts.args ~= '' then
-    local ok, err = pcall(open, target, opts.args)
-    if not ok then report(err) end
-    return
+local function for_notebook(prompt, act, admit)
+  return function(opts)
+    local target = session_buffer()
+    if not target then return end
+    if opts.args ~= '' then
+      local ok, err = pcall(act, target, opts.args)
+      if not ok then report(err) end
+      return
+    end
+    local admitted, refusal = pcall(admit, target)
+    if not admitted then return report(refusal) end
+    local collab = require('straps_collab.collab')
+    local ok, items = pcall(collab.notebooks)
+    if not ok then return report(items) end
+    if #items == 0 then
+      vim.notify('straps_collab: no notebooks in ' .. collab.root(), vim.log.levels.INFO)
+      return
+    end
+    require('straps.ui').pick(items, { prompt = prompt, format_item = collab.label }, function(choice)
+      vim.schedule(function() choose(target, choice, act) end)
+    end)
   end
-  local collab = require('straps_collab.collab')
-  local ok, items = pcall(collab.notebooks)
-  if not ok then return report(items) end
-  if #items == 0 then
-    vim.notify('straps_collab: no notebooks in ' .. collab.root(), vim.log.levels.INFO)
-    return
-  end
-  require('straps.ui').pick(items, { prompt = 'straps: open collab notebook', format_item = collab.label }, function(choice)
-    vim.schedule(function() choose(target, choice) end)
-  end)
-end, {
+end
+
+local function complete(arglead) return require('straps_collab.collab').complete(arglead) end
+
+vim.api.nvim_create_user_command('StrapsCollabOpen', for_notebook('straps: open collab notebook', open, function() end), {
   nargs = '?',
   desc = 'straps_collab: reopen a collaboration notebook and subscribe this session',
-  complete = function(arglead) return require('straps_collab.collab').complete(arglead) end,
+  complete = complete,
+})
+
+vim.api.nvim_create_user_command('StrapsGoalAttach', for_notebook('straps: attach goal review to notebook', attach, attachable), {
+  nargs = '?',
+  desc = 'straps_collab: start a goal run with a completion review for an existing notebook',
+  complete = complete,
 })

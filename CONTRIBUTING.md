@@ -28,7 +28,7 @@ The specs run the registered Lua source strings with the Straps and straps-org t
 nix develop --no-write-lock-file -c env STRAPS_ROOT=/path/to/straps busted tests/integration_spec.lua
 ```
 
-Set `COLLAB_REQUIRE_OBSERVE=1` alongside `STRAPS_ROOT` to require `pipeline.observe_command` and exercise a real command. Without the flag, the test checks the upgrade error when Straps lacks the function.
+Set `COLLAB_REQUIRE_OBSERVE=1` alongside `STRAPS_ROOT` to require `pipeline.observe_command` and exercise a real command. Without the flag, the test checks the upgrade error when Straps lacks the function. In `tests/goal_lifecycle_spec.lua` the flag also requires `steering.goal_attachable` and `steering.attach_goal`; without the flag and without those functions, the `collab_goal_start` tests check only the upgrade error and the registry entry.
 
 Outside the development shell, set `STRAPS_ROOT` and `STRAPS_ORG_ROOT` yourself. The former `STRAPS_TEST_RTP` variable remains a compatibility fallback for `STRAPS_ROOT`.
 

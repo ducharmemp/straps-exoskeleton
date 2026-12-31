@@ -1,10 +1,21 @@
 local M = {}
+local lpeg = vim.lpeg
+local unseen = require('straps_collab.decision').control
+for _, range in ipairs({ { 0xa0, 0xa0 }, { 0xad, 0xad }, { 0x34f, 0x34f }, { 0x61c, 0x61c }, { 0x115f, 0x1160 }, { 0x17b4, 0x17b5 },
+  { 0x180b, 0x180f }, { 0x2000, 0x200f }, { 0x202f, 0x202f }, { 0x205f, 0x206f }, { 0x2800, 0x2800 }, { 0x3000, 0x3000 },
+  { 0x3164, 0x3164 }, { 0xfe00, 0xfe0f }, { 0xfeff, 0xfeff }, { 0xffa0, 0xffa0 }, { 0xfff0, 0xfffb }, { 0x1d173, 0x1d17a },
+  { 0xe0000, 0xe0fff } }) do
+  unseen = unseen + lpeg.utfR(range[1], range[2])
+end
+local char = lpeg.utfR(0, 0xd7ff) + lpeg.utfR(0xe000, 0x10ffff)
+local utf8, seen = char^0 * -1, (char - unseen)^0 * -1
 
 local INSTALL = 'straps_collab: install straps-org'
 local UPDATE = 'straps_collab: update straps-org'
 local GOAL_PROMPT = [[
 # Goals in notebooks
-A goal is a notebook with the headings of the :StrapsGoal template. Pass the notebook's name to the collab_goal_* tools, because the org_* tools show no buffer number.
+A goal is a notebook with the headings of the :StrapsGoal template. Pass the notebook's name to the collab_goal_* tools, because the org_* tools show no buffer number. collab_goal_start takes an outcome and no name.
+When the user asks to start a goal, call collab_goal_start with the outcome in the user's words. The user confirms the outcome, and a reviewer then checks the final answer of the run. A notebook made with org_start gets no completion review. The user can attach a review to an existing notebook with :StrapsGoalAttach.
 Give org_read, org_edit and org_patch the whole path that org_open shows, because a bare name can also mean a file outside the notebook folder.
 For specifications, use org_read to recover the full goal before editing. Revise in place. State scope and exclusions. Give each observable requirement a stable ID (R1) and link its check and evidence by ID. Specify the action and expected result. Separate tasks from requirements. Preserve user constraints and label inferred requirements as proposals. Record decisions with reasons and flag stale evidence when requirements change. Cite sources instead of pasting transcripts, logs or progress narratives.
 For revision tracking, keep the goal headings and use one - R1: text row per requirement and check. Use collab_goal_status to get the current revision. Cite evidence as - R1@<revision>: reference for the specification checked. Never update an old stamp to make it match. A match does not establish that a check ran, passed or covers current code.
@@ -49,17 +60,41 @@ local function report(err)
 end
 M.report = report
 
+function M.outcome(text)
+  if type(text) ~= 'string' or not text:find('%S') or text:find('[\r\n]') then
+    error('straps_collab: provide a nonempty one-line outcome', 0)
+  end
+  text = vim.trim(text)
+  if not lpeg.match(utf8, text) then error('straps_collab: the outcome must be valid UTF-8', 0) end
+  if #text > 512 then error('straps_collab: the outcome exceeds 512 bytes', 0) end
+  if not lpeg.match(seen, text) then error('straps_collab: the outcome contains a control or invisible character', 0) end
+  return text
+end
+
+function M.goal_name(outcome)
+  local slug = outcome:lower():gsub('[^a-z0-9]+', '-'):gsub('^-', ''):sub(1, 72):gsub('-$', '')
+  return slug == '' and 'goal' or 'goal-' .. slug
+end
+
+function M.goal_text(outcome, name, bufnr)
+  return ('Work on this outcome: %s\nUse collaboration notebook %s (bufnr %d). '):format(outcome, name, bufnr)
+    .. 'Derive measurable requirements and checks. Resolve ambiguities with the user. Obey existing permissions.'
+end
+
+function M.project()
+  local project = assert(vim.uv.fs_realpath(vim.fn.getcwd(-1, -1)), 'cannot resolve project directory')
+  assert(not project:find('%c'), 'invalid project directory')
+  return project
+end
+
 function M.start(input, ctx)
   local target = session(ctx)
   input = input or {}
   if not input.outcome then return share('start', { name = input.name, dir = input.dir }, target) end
-  if not input.outcome:find('%S') or input.outcome:find('[\r\n]') then
-    error('straps_collab: provide a nonempty one-line outcome', 0)
-  end
-  local project = assert(vim.uv.fs_realpath(vim.fn.getcwd(-1, -1)), 'cannot resolve project directory')
-  assert(not project:find('%c'), 'invalid project directory')
-  share('template', 'goal', function() return goal_template(input.outcome, project), { project = project } end)
-  return share('start', { name = input.name, dir = input.dir, template = 'goal', outcome = input.outcome, project = project }, target)
+  local outcome = M.outcome(input.outcome)
+  local project = input.project or M.project()
+  share('template', 'goal', function() return goal_template(outcome, project), { project = project } end)
+  return share('start', { name = input.name, dir = input.dir, template = 'goal', outcome = outcome, project = project }, target)
 end
 
 function M.resume(input, ctx) return share('resume', input or {}, session(ctx)) end
@@ -88,6 +123,20 @@ function M.label(item)
 end
 
 local function goal_lines(input, tool) return share('goal_lines', input, tool) end
+
+function M.goal_header(name)
+  local path = share('root') .. '/' .. share('filename', name)
+  if not vim.uv.fs_lstat(path) then error('straps_collab: no notebook ' .. path, 0) end
+  local title, project, problem = require('straps_collab.goal').header(goal_lines({ name = name }, 'StrapsGoalAttach'))
+  if not problem then
+    if project == vim.trim(project) and lpeg.match(seen, project) then return title, project end
+    error('straps_collab: ' .. path .. ': the #+PROJECT: path has a space at an end or a control or invisible character', 0)
+  end
+  local message = path .. ': ' .. problem.message
+  local resolved, current = pcall(M.project)
+  if problem.key == 'project' and resolved then message = message .. '. Add this line: #+PROJECT: ' .. current end
+  error('straps_collab: ' .. message, 0)
+end
 
 local source_reader = {}
 
@@ -154,9 +203,49 @@ function M.goal_check(input, ctx)
   packet.observation = observation
   local json = vim.json.encode(packet)
   if #json > limit then error('collab_goal_check: result exceeds max_tool_result_bytes', 0) end
-  local char = vim.lpeg.utfR(0, 0xd7ff) + vim.lpeg.utfR(0xe000, 0x10ffff)
-  if not vim.lpeg.match(char^0 * -1, json) then error('collab_goal_check: expected UTF-8 text', 0) end
+  if not lpeg.match(utf8, json) then error('collab_goal_check: expected UTF-8 text', 0) end
   return json
+end
+
+function M.goal_start(input, ctx)
+  local loaded, steering = pcall(require, 'straps.steering')
+  if not loaded or type(steering.goal_attachable) ~= 'function' or type(steering.attach_goal) ~= 'function' then
+    error('collab_goal_start: update Straps to a version with goal attachment', 0)
+  end
+  local target = session(ctx)
+  local outcome = M.outcome(type(input) == 'table' and input.outcome)
+  local function attachable()
+    local ready, reason = steering.goal_attachable(target)
+    if not ready then error('collab_goal_start: ' .. reason, 0) end
+  end
+  attachable()
+  local plugin = require('straps_collab')
+  M.need_notebooks()
+  plugin.assessment_options(target)
+  local project = M.project()
+  local choice = require('straps.attention').prompt(ctx, 'permission', function()
+    local question = 'Start a goal with a completion review for this run?\nOutcome: %s\nProject: %s'
+    return vim.fn.confirm(question:format(outcome, project), '&Cancel\n&Start goal', 1)
+  end)
+  if choice ~= 2 then error('collab_goal_start: declined', 0) end
+  if ctx.cancelled() then error('collab_goal_start: run cancelled', 0) end
+  attachable()
+  local result = M.start({ name = M.goal_name(outcome), outcome = outcome, project = project }, ctx)
+  local name = vim.fn.fnamemodify(result.path, ':t:r')
+  local called, attached, reason = pcall(function()
+    local review = require('straps_collab.lifecycle').new(result.bufnr, outcome, project)
+    return steering.attach_goal(target, M.goal_text(outcome, name, result.bufnr), review, plugin.goal_continuations())
+  end)
+  if not called or not attached then
+    local failure = 'collab_goal_start: created notebook %s, but no review is attached: %s. After this run ends, the user can run :StrapsGoalAttach %s'
+    error(failure:format(name, tostring(called and reason or attached), name), 0)
+  end
+  local done, shown, hidden = pcall(share, 'show', result.bufnr)
+  local window = ''
+  if not done or not shown then window = ' The notebook window did not open: ' .. tostring(done and hidden or shown) .. '.' end
+  return ('Goal started: %s\nNotebook %s (bufnr %d) at %s.%s\n'):format(outcome, name, result.bufnr, result.path, window)
+    .. 'Derive measurable requirements and checks. Resolve ambiguities with the user. Obey existing permissions.\n'
+    .. 'A reviewer checks the goal when you end a later turn without tool calls, unless the run ends first.'
 end
 
 function M.goal_prompt() return GOAL_PROMPT end
@@ -180,6 +269,9 @@ local function goal_entries()
   local finish = { type = 'object', required = { 'bufnr', 'claim' }, properties = {
     bufnr = { type = 'integer' }, claim = { type = 'string' },
   } }
+  local startable = { type = 'object', required = { 'outcome' }, properties = {
+    outcome = { type = 'string', description = 'The outcome on one line, in the words of the user, at most 512 bytes.' },
+  } }
   return {
     { name = 'fn.system_prompt_layer.collab', kind = 'fn', doc = 'Guidance for goals in shared Org notebooks.',
       source = "return function() return require('straps_collab.collab').goal_prompt() end" },
@@ -198,6 +290,9 @@ local function goal_entries()
     { name = 'tool.collab_goal_assess', kind = 'tool', capability = 'net', input_schema = checkable,
       doc = 'Run one authorized command for a requirement and ask the configured reviewer to assess its guarded output after human disclosure approval. Use a parentless session. Returns an advisory verdict, reason and citations. Unresolved results include follow_up: one request per run across goals, including captured results, then blocker reports. The command may run even if review fails.',
       source = require('straps_collab.assessment').source },
+    { name = 'tool.collab_goal_start', kind = 'tool', capability = 'edit', input_schema = startable,
+      doc = 'Start a goal for the active run. Call it when the user asks to start a goal. The user confirms the outcome and project. The tool then creates a goal notebook, and a reviewer checks the final answer of this run against the notebook. A notebook made with org_start gets no completion review. Use a parentless session with a configured reviewer model.',
+      source = "return function(input, ctx) return require('straps_collab.collab').goal_start(input, ctx) end" },
     { name = 'tool.collab_goal_finish', kind = 'tool', capability = 'net', input_schema = finish,
       doc = 'Internal use only. Straps requests a completion review for an active goal.',
       source = require('straps_collab.lifecycle').source },
