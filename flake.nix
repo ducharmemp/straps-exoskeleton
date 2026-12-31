@@ -2,14 +2,18 @@
   description = "straps-exoskeleton — collaborative org-mode notebooks for straps.nvim";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  inputs.neovim-nightly-overlay.url = "github:nix-community/neovim-nightly-overlay";
 
   inputs.straps = { url = "github:ducharmemp/straps"; flake = false; };
   inputs.straps-org = { url = "github:ducharmemp/straps-org"; flake = false; };
 
-  outputs = { self, nixpkgs, straps, straps-org }:
+  outputs = { self, nixpkgs, straps, straps-org, ... }@inputs:
     let
       systems = [ "x86_64-linux" "aarch64-linux" "x86_64-darwin" "aarch64-darwin" ];
       forAllSystems = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      nightlyPackages = system: inputs.neovim-nightly-overlay.inputs.nixpkgs.legacyPackages.${system}.extend (_: _: {
+        neovim-unwrapped = inputs.neovim-nightly-overlay.packages.${system}.default;
+      });
 
       mkOrg = pkgs: pkgs.vimUtils.buildVimPlugin {
         pname = "straps-org";
@@ -85,33 +89,41 @@
         };
       });
 
-      checks = forAllSystems (pkgs: {
-        nixvim-module = (import ./tests/nixvim-module.nix {
-          inherit pkgs;
-          modules = self.nixvimModules;
-          package = mkPlugin pkgs;
-        }).check;
-        tests = pkgs.stdenvNoCC.mkDerivation {
-          name = "straps-exoskeleton-tests";
-          src = self;
-          nativeBuildInputs = [ pkgs.neovim pkgs.luajitPackages.busted pkgs.luajitPackages.nlua ];
-          dontBuild = true;
-          doCheck = true;
-          checkPhase = ''
-            export STRAPS_ROOT=${straps} STRAPS_ORG_ROOT=${straps-org}
-            export HOME=$TMPDIR
-            export XDG_DATA_HOME=$TMPDIR/data XDG_STATE_HOME=$TMPDIR/state XDG_CACHE_HOME=$TMPDIR/cache
-            export XDG_RUNTIME_DIR=$TMPDIR/run
-            mkdir -m 700 $XDG_RUNTIME_DIR
-            fail=0
-            for t in tests/*_spec.lua; do
-              echo "== $t"
-              busted "$t" || fail=1
-            done
-            [ "$fail" = 0 ]
-          '';
-          installPhase = "touch $out";
-        };
-      });
+      checks = nixpkgs.lib.genAttrs systems (system:
+        let
+          pkgs = nixpkgs.legacyPackages.${system};
+          mkTests = pkgs: pkgs.stdenvNoCC.mkDerivation {
+            name = "straps-exoskeleton-tests";
+            src = self;
+            nativeBuildInputs = [ pkgs.neovim pkgs.luajitPackages.busted pkgs.luajitPackages.nlua ];
+            dontBuild = true;
+            doCheck = true;
+            checkPhase = ''
+              export STRAPS_ROOT=${straps} STRAPS_ORG_ROOT=${straps-org}
+              export HOME=$TMPDIR
+              export XDG_DATA_HOME=$TMPDIR/data XDG_STATE_HOME=$TMPDIR/state XDG_CACHE_HOME=$TMPDIR/cache
+              export XDG_RUNTIME_DIR=$TMPDIR/run
+              mkdir -m 700 $XDG_RUNTIME_DIR
+              fail=0
+              for t in tests/*_spec.lua; do
+                echo "== $t"
+                busted "$t" || fail=1
+              done
+              [ "$fail" = 0 ]
+            '';
+            installPhase = "touch $out";
+          };
+        in
+        {
+          nixvim-module = (import ./tests/nixvim-module.nix {
+            inherit pkgs;
+            modules = self.nixvimModules;
+            package = mkPlugin pkgs;
+          }).check;
+          tests = mkTests pkgs;
+        }
+        // nixpkgs.lib.optionalAttrs (inputs.neovim-nightly-overlay.packages ? ${system}) {
+          tests-nightly = mkTests (nightlyPackages system);
+        });
     };
 }

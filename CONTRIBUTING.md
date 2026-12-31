@@ -36,6 +36,8 @@ Outside the development shell, set `STRAPS_ROOT` and `STRAPS_ORG_ROOT` yourself.
 
 `nix flake check --no-write-lock-file path:.` runs the packaged checks against the working directory, including integration against the flake's public Straps and straps-org inputs.
 
+The `tests-nightly` check runs the same tests on the Neovim nightly that `flake.lock` pins, on every system except `x86_64-darwin`. A weekly CI run uses the newest nightly.
+
 The `nixvim-module` check evaluates disabled, enabled, custom-package, alias and setup-order behavior with `lib.evalModules` and a minimal option schema. It tests the module contract; it does not evaluate a complete Nixvim configuration.
 
 ## Documentation

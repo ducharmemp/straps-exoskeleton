@@ -431,7 +431,7 @@ describe('collaboration behavior', function()
     it('describes every command with the plugin prefix', function()
       local commands = vim.api.nvim_get_commands({})
       for _, name in ipairs({ 'StrapsCollab', 'StrapsCollabOpen', 'StrapsGoal', 'StrapsGoalStatus' }) do
-        check(vim.startswith(commands[name].definition, 'straps_collab: '))
+        check(vim.startswith(commands[name].desc or commands[name].definition, 'straps_collab: '))
       end
     end)
 
@@ -676,7 +676,7 @@ describe('collaboration behavior', function()
       vim.g.loaded_straps_collab = nil
       dofile('plugin/straps_collab.lua')
       local commands = vim.api.nvim_get_commands({})
-      check(commands.StrapsCollab.definition ~= '' and commands.StrapsCollabOpen.definition ~= '')
+      for _, command in ipairs({ commands.StrapsCollab, commands.StrapsCollabOpen }) do check((command.desc or command.definition) ~= '') end
       check(vim.g.loaded_straps_collab == true)
       vim.api.nvim_del_user_command('StrapsCollab')
       dofile('plugin/straps_collab.lua')
